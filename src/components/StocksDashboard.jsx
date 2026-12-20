@@ -25,7 +25,7 @@ const StocksDashboard = () => {
     const [taxSimData, setTaxSimData] = useState([]);
     const [range, setRange] = useState('1y');
     const [isLogScale, setIsLogScale] = useState(false);
-    const [isYearlyTicks, setIsYearlyTicks] = useState(false);
+    const [tickMode, setTickMode] = useState('default');
 
     // Persistence
     useEffect(() => {
@@ -271,7 +271,8 @@ const StocksDashboard = () => {
             <div className="filter-ribbon card" style={{ marginTop: '1rem', padding: '10px 20px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '20px', flexWrap: 'wrap' }}>
                 <div className="filter-group" style={{ display: 'flex', gap: '5px' }}>
                     <button className={`filter-btn ${isLogScale ? 'active' : ''}`} onClick={() => setIsLogScale(!isLogScale)}>Log</button>
-                    <button className={`filter-btn ${isYearlyTicks ? 'active' : ''}`} onClick={() => setIsYearlyTicks(!isYearlyTicks)}>Yearly</button>
+                    <button className={`filter-btn ${tickMode === 'monthly' ? 'active' : ''}`} onClick={() => setTickMode(prev => prev === 'monthly' ? 'default' : 'monthly')}>Monthly</button>
+                    <button className={`filter-btn ${tickMode === 'yearly' ? 'active' : ''}`} onClick={() => setTickMode(prev => prev === 'yearly' ? 'default' : 'yearly')}>Yearly</button>
                 </div>
                 <div className="divider" style={{ width: '1px', height: '20px', background: 'var(--border-color)' }} />
                 <div className="filter-group" style={{ display: 'flex', gap: '5px' }}>
@@ -289,7 +290,7 @@ const StocksDashboard = () => {
                     range={range}
                     setRange={setRange}
                     isLogScale={isLogScale}
-                    isYearlyTicks={isYearlyTicks}
+                    tickMode={tickMode}
                 />
                 <TaxSimulator
                     dataPoints={taxSimData}
@@ -307,7 +308,7 @@ const StocksDashboard = () => {
                         prices={prices}
                         range={range}
                         isLogScale={isLogScale}
-                        isYearlyTicks={isYearlyTicks}
+                        tickMode={tickMode}
                     />
                 </div>
             )}

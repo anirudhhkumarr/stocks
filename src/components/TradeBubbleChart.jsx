@@ -1,65 +1,16 @@
 import { useEffect, useRef, useMemo, useState } from 'react';
 import * as d3 from 'd3';
+import { prepareTradeBubbleData } from '../utils/chartUtils';
 
-const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, isYearlyTicks }) => {
+const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }) => {
     const svgRef = useRef(null);
     const containerRef = useRef(null);
     const [selectedSymbols, setSelectedSymbols] = useState(null);
 
-    const baseChartData = useMemo(() => {
-        let base = lots;
-        if (selectedSymbols) {
-            base = base.filter(l => selectedSymbols.has(l.symbol));
-        }
-
-        if (isYearlyTicks) {
-            // Group lots by (symbol, year) so each stock has its own aggregated bubble per year
-            const grouped = d3.group(
-                base,
-                d => d.symbol,
-                d => new Date(d.openDate).getFullYear()
-            );
-
-            const result = [];
-            grouped.forEach((yearsMap, symbol) => {
-                yearsMap.forEach((items, year) => {
-                    const totalCost = d3.sum(items, d => d.costBasis);
-                    const totalValue = d3.sum(items, d => d.marketValue);
-                    const totalQty = d3.sum(items, d => d.qty);
-
-                    // Cost-weighted average buy date (fallback to share-weighted or mean date if costBasis is 0)
-                    const rawTime = totalCost > 0
-                        ? d3.sum(items, d => new Date(d.openDate).getTime() * d.costBasis) / totalCost
-                        : totalQty > 0
-                            ? d3.sum(items, d => new Date(d.openDate).getTime() * d.qty) / totalQty
-                            : d3.mean(items, d => new Date(d.openDate).getTime());
-
-                    const weightedTime = Math.round(rawTime);
-
-                    result.push({
-                        symbol,
-                        year: Number(year),
-                        costBasis: totalCost,
-                        marketValue: totalValue,
-                        gainLoss: totalValue - totalCost,
-                        openDate: new Date(weightedTime),
-                        qty: totalQty,
-                        isGrouped: true,
-                        tradeCount: items.length,
-                        id: `${symbol}-${year}`
-                    });
-                });
-            });
-
-            return result;
-        }
-
-        return base.map((l, i) => ({
-            ...l,
-            id: `lot-${i}`,
-            openDate: new Date(l.openDate)
-        }));
-    }, [lots, selectedSymbols, isYearlyTicks]);
+    const baseChartData = useMemo(
+        () => prepareTradeBubbleData(lots, selectedSymbols, tickMode),
+        [lots, selectedSymbols, tickMode]
+    );
 
     const symbols = useMemo(() => {
         const sourceLots = allLots || lots;
@@ -275,11 +226,11 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, isYearlyTi
                     tooltip.style('display', null);
                     const ratio = d.costBasis > 0 ? (d.marketValue / d.costBasis) : 1;
                     const headerText = d.isGrouped
-                        ? `${d.symbol} (${d.year}) • ${d.tradeCount} trade${d.tradeCount > 1 ? 's' : ''}`
-                        : `${d.symbol} (${d.openDate.toLocaleDateString()})`;
+                        ? `${d.symbol} (${d.periodLabel ?? d.year}) • ${d.tradeCount} trade${d.tradeCount > 1 ? 's' : ''}`
+                        : `${d.symbol} (${d.openDate.toLocaleDateString(undefined, { timeZone: 'UTC' })})`;
 
                     const avgCost = d.qty > 0 ? (d.costBasis / d.qty) : 0;
-                    const dateFormatted = d.openDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+                    const dateFormatted = d.openDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
                     const lines = [
                         headerText,
                         d.isGrouped ? `Weighted Avg Date: ${dateFormatted}` : `Trade Date: ${dateFormatted}`,
@@ -334,10 +285,16 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, isYearlyTi
 
     const colorScale = d3.scaleOrdinal(d3.schemeTableau10).domain(symbols);
 
+    const chartTitle = tickMode === 'yearly'
+        ? 'Yearly Performance'
+        : tickMode === 'monthly'
+            ? 'Monthly Performance'
+            : 'Individual Trade Performance';
+
     return (
         <div className="card chart-card trade-bubble-card" style={{ gridColumn: '1 / -1' }}>
             <div className="card-header">
-                <h3>{isYearlyTicks ? 'Yearly Performance' : 'Individual Trade Performance'}</h3>
+                <h3>{chartTitle}</h3>
             </div>
             <div className="symbol-filters" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '15px', padding: '0 10px' }}>
                 {symbols.map(s => {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import * as d3 from 'd3';
+import { selectPortfolioTicks } from '../utils/chartUtils';
 
-const PortfolioChart = ({ historyData, range, isLogScale, isYearlyTicks }) => {
+const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
     const svgRef = useRef(null);
     const containerRef = useRef(null);
     const [visibleSeries, setVisibleSeries] = useState({
@@ -30,46 +31,9 @@ const PortfolioChart = ({ historyData, range, isLogScale, isYearlyTicks }) => {
                 .append('g')
                 .attr('transform', `translate(${margin.left},${margin.top})`);
 
-            // Filter data by range
-            let filteredData = historyData;
-
-            // Yearly Ticks Logic
-            if (isYearlyTicks && historyData.length > 0) {
-                const lastDataPoint = historyData[historyData.length - 1];
-                const lastDateObj = new Date(lastDataPoint.date);
-                const minYear = new Date(historyData[0].date).getFullYear();
-
-                const selectedPoints = [];
-                let currentCursor = new Date(lastDateObj);
-
-                // For each year back to minYear, find the closest available trading day on or before that date
-                while (currentCursor.getFullYear() >= minYear) {
-                    const targetStr = currentCursor.toISOString().split('T')[0];
-                    let matched = null;
-                    for (let i = historyData.length - 1; i >= 0; i--) {
-                        if (historyData[i].date <= targetStr) {
-                            matched = historyData[i];
-                            break;
-                        }
-                    }
-                    if (matched) {
-                        selectedPoints.push(matched);
-                    }
-                    currentCursor.setFullYear(currentCursor.getFullYear() - 1);
-                }
-
-                const uniquePoints = Array.from(new Set(selectedPoints));
-                uniquePoints.sort((a, b) => a.date.localeCompare(b.date));
-                filteredData = uniquePoints;
-            }
-            else if (range !== 'max') {
-                const daysMap = { '1m': 30, '6m': 180, '1y': 365, '2y': 730, '3y': 1095, '5y': 1825 };
-                const days = daysMap[range] || 0;
-                const cutoff = new Date();
-                cutoff.setDate(cutoff.getDate() - days);
-                const cutoffStr = cutoff.toISOString().split('T')[0];
-                filteredData = historyData.filter(d => d.date >= cutoffStr);
-            }
+            const isYearlyTicks = tickMode === 'yearly';
+            const isMonthlyTicks = tickMode === 'monthly';
+            const filteredData = selectPortfolioTicks(historyData, range, tickMode);
 
             if (filteredData.length === 0) return;
 
@@ -148,8 +112,9 @@ const PortfolioChart = ({ historyData, range, isLogScale, isYearlyTicks }) => {
                         .attr('stroke-width', 2)
                         .attr('d', line(key));
 
-                    // Add points for Yearly View
-                    if (isYearlyTicks) {
+                    // Add points for Monthly and Yearly Views
+                    if (isYearlyTicks || isMonthlyTicks) {
+                        const pointRadius = isMonthlyTicks && filteredData.length > 24 ? 3 : 4;
                         svg.selectAll(`.point-${key}`)
                             .data(filteredData)
                             .enter()
@@ -157,7 +122,7 @@ const PortfolioChart = ({ historyData, range, isLogScale, isYearlyTicks }) => {
                             .attr('class', `point-${key}`)
                             .attr('cx', d => x(new Date(d.date)))
                             .attr('cy', d => y(d[key]))
-                            .attr('r', 4)
+                            .attr('r', pointRadius)
                             .attr('fill', color)
                             .attr('stroke', '#1f2937')
                             .attr('stroke-width', 1);
@@ -285,12 +250,18 @@ const PortfolioChart = ({ historyData, range, isLogScale, isYearlyTicks }) => {
         renderChart();
         window.addEventListener('resize', renderChart);
         return () => window.removeEventListener('resize', renderChart);
-    }, [historyData, visibleSeries, isLogScale, range, isYearlyTicks]);
+    }, [historyData, visibleSeries, isLogScale, range, tickMode]);
+
+    const chartTitle = tickMode === 'monthly'
+        ? 'Portfolio History (Monthly)'
+        : tickMode === 'yearly'
+            ? 'Portfolio History (Yearly)'
+            : 'Portfolio History';
 
     return (
         <div className="card chart-card">
             <div className="card-header">
-                <h3>Portfolio History</h3>
+                <h3>{chartTitle}</h3>
             </div>
             <div className="chart-container" ref={containerRef} style={{ height: '350px', position: 'relative' }}>
                 <svg ref={svgRef} />
