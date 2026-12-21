@@ -171,48 +171,47 @@ export function calculateTotalTax(w2Income, stcg, ltcg) {
     return fedOrdTax + fedLtcgTax + niitTax + caTax;
 }
 
-export function calculateXIRR(lots, currentValue) {
-    if (!lots || lots.length === 0 || currentValue <= 0) return null;
+export function calculateXIRRFromCashFlows(cashFlows, terminalValue, terminalDate = new Date()) {
+    if (!cashFlows || cashFlows.length === 0 || terminalValue <= 0) return null;
 
-    const cashFlows = [];
-    const today = new Date();
-
-    lots.forEach(lot => {
-        if (lot.costBasis > 0 && lot.openDate) {
-            cashFlows.push({
-                date: new Date(lot.openDate),
-                amount: -lot.costBasis
-            });
-        }
+    const flows = [];
+    cashFlows.forEach(cf => {
+        if (!cf || !cf.date || !Number.isFinite(cf.amount) || cf.amount === 0) return;
+        const d = cf.date instanceof Date ? cf.date : new Date(cf.date);
+        if (isNaN(d.getTime())) return;
+        flows.push({ date: d, amount: cf.amount });
     });
 
-    cashFlows.push({
-        date: today,
-        amount: currentValue
+    const termDateObj = terminalDate instanceof Date ? terminalDate : new Date(terminalDate);
+    if (isNaN(termDateObj.getTime())) return null;
+
+    flows.push({
+        date: termDateObj,
+        amount: terminalValue
     });
 
-    if (cashFlows.length < 2) return null;
+    if (flows.length < 2) return null;
 
-    cashFlows.sort((a, b) => a.date - b.date);
-    const refDate = cashFlows[0].date;
+    flows.sort((a, b) => a.date - b.date);
+    const refDate = flows[0].date;
 
-    const yearFractions = cashFlows.map(cf => {
-        const diffMs = cf.date - refDate;
-        return diffMs / (365.25 * 24 * 60 * 60 * 1000);
-    });
+    const yearFractions = flows.map(cf => (cf.date - refDate) / (365.25 * 24 * 60 * 60 * 1000));
+    const hasPositive = flows.some(cf => cf.amount > 0);
+    const hasNegative = flows.some(cf => cf.amount < 0);
+    if (!hasPositive || !hasNegative) return null;
 
     function npv(rate) {
         let sum = 0;
-        for (let i = 0; i < cashFlows.length; i++) {
-            sum += cashFlows[i].amount / Math.pow(1 + rate, yearFractions[i]);
+        for (let i = 0; i < flows.length; i++) {
+            sum += flows[i].amount / Math.pow(1 + rate, yearFractions[i]);
         }
         return sum;
     }
 
     function npvDerivative(rate) {
         let sum = 0;
-        for (let i = 0; i < cashFlows.length; i++) {
-            sum -= yearFractions[i] * cashFlows[i].amount / Math.pow(1 + rate, yearFractions[i] + 1);
+        for (let i = 0; i < flows.length; i++) {
+            sum -= yearFractions[i] * flows[i].amount / Math.pow(1 + rate, yearFractions[i] + 1);
         }
         return sum;
     }
@@ -223,16 +222,62 @@ export function calculateXIRR(lots, currentValue) {
 
     for (let i = 0; i < maxIterations; i++) {
         const npvValue = npv(rate);
+        if (Math.abs(npvValue) < tolerance) return rate;
         const npvDeriv = npvDerivative(rate);
         if (Math.abs(npvDeriv) < 1e-10) break;
         const newRate = rate - npvValue / npvDeriv;
-        if (Math.abs(newRate - rate) < tolerance) return newRate;
+        if (!Number.isFinite(newRate)) break;
+        if (Math.abs(newRate - rate) < tolerance) {
+            return (newRate > -0.99 && newRate < 10) ? newRate : null;
+        }
         rate = newRate;
         if (rate < -0.99) rate = -0.99;
         if (rate > 10) rate = 10;
     }
 
-    return (rate > -0.99 && rate < 10) ? rate : null;
+    if (rate > -0.99 && rate < 10 && Math.abs(npv(rate)) < 1e-2) {
+        return rate;
+    }
+
+    // Fallback bisection when Newton-Raphson struggles with complex cash flows
+    let low = -0.95;
+    let high = 5.0;
+    let npvLow = npv(low);
+    let npvHigh = npv(high);
+    if (!Number.isFinite(npvLow) || !Number.isFinite(npvHigh) || npvLow * npvHigh > 0) {
+        return (rate > -0.99 && rate < 10) ? rate : null;
+    }
+    for (let i = 0; i < 100; i++) {
+        const mid = (low + high) / 2;
+        const npvMid = npv(mid);
+        if (Math.abs(npvMid) < tolerance || (high - low) < tolerance) {
+            return mid;
+        }
+        if (npvLow * npvMid <= 0) {
+            high = mid;
+            npvHigh = npvMid;
+        } else {
+            low = mid;
+            npvLow = npvMid;
+        }
+    }
+    return (low + high) / 2;
+}
+
+export function calculateXIRR(lots, currentValue) {
+    if (!lots || lots.length === 0 || currentValue <= 0) return null;
+
+    const cashFlows = [];
+    lots.forEach(lot => {
+        if (lot.costBasis > 0 && lot.openDate) {
+            cashFlows.push({
+                date: lot.openDate,
+                amount: -lot.costBasis
+            });
+        }
+    });
+
+    return calculateXIRRFromCashFlows(cashFlows, currentValue, new Date());
 }
 
 export function calculateRebalancePlan(

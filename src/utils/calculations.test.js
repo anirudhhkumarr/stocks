@@ -5,6 +5,7 @@ import {
     calculateLotTax,
     getTaxRates,
     calculateXIRR,
+    calculateXIRRFromCashFlows,
     formatCurrency,
     formatPercent
 } from './calculations.js';
@@ -221,6 +222,27 @@ describe('calculations.js - Portfolio Rebalancing & Taxes with Seeded Random Por
             expect(xirr).not.toBeNull();
             expect(typeof xirr).toBe('number');
             expect(xirr).toBeGreaterThan(-1);
+        });
+
+        it('should compute exact XIRR from mixed buy/sell/dividend cash flows', () => {
+            const flows = [
+                { date: '2024-01-01', amount: -10000 },
+                { date: '2024-07-01', amount: 500 },
+                { date: '2025-01-01', amount: 10500 } // ~10.2% return with midpoint dividend
+            ];
+            const xirr = calculateXIRRFromCashFlows(flows, 0.01, '2025-01-01');
+            expect(xirr).toBeCloseTo(0.1025, 2);
+
+            // Simple 1-year 20% gain via terminal value
+            const simpleXirr = calculateXIRRFromCashFlows(
+                [{ date: '2025-01-01', amount: -1000 }],
+                1200,
+                '2026-01-01'
+            );
+            expect(simpleXirr).toBeCloseTo(0.20, 3);
+
+            // Returns null when all flows have the same sign
+            expect(calculateXIRRFromCashFlows([{ date: '2025-01-01', amount: 100 }], 200, '2026-01-01')).toBeNull();
         });
 
         it('should format currency and percentages cleanly', () => {

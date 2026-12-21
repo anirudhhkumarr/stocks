@@ -2,13 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { selectPortfolioTicks } from '../utils/chartUtils';
 
-const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
+const COST_STACK_PALETTE = [
+    '#1d4ed8', '#2563eb', '#3b82f6', '#0284c7', '#4f46e5',
+    '#60a5fa', '#0ea5e9', '#6366f1', '#38bdf8', '#818cf8',
+    '#1e40af', '#93c5fd', '#0369a1', '#4338ca', '#7dd3fc'
+];
+
+const formatCoverageDate = (dateStr) => {
+    if (!dateStr) return '';
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    if (isNaN(d.getTime())) return dateStr;
+    return d.toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+};
+
+const PortfolioChart = ({ historyData, range, isLogScale, tickMode, txCoverage }) => {
     const svgRef = useRef(null);
     const containerRef = useRef(null);
     const [visibleSeries, setVisibleSeries] = useState({
         value: true,
         netValue: true,
         cost: true,
+        costStack: true,
         tax: true
     });
 
@@ -42,14 +56,26 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
                 .domain(d3.extent(filteredData, d => new Date(d.date)))
                 .range([0, innerWidth]);
 
+            const showCostStack = visibleSeries.cost && visibleSeries.costStack && filteredData.some(d => d.costBySymbol && Object.keys(d.costBySymbol).length > 0);
+            const rawYMin = d3.min(filteredData, d => Math.min(d.value, d.cost, d.netValue)) * 0.95;
             const yDomain = [
-                d3.min(filteredData, d => Math.min(d.value, d.cost, d.netValue)) * 0.95,
+                showCostStack && !isLogScale ? 0 : rawYMin,
                 d3.max(filteredData, d => Math.max(d.value, d.cost, d.netValue)) * 1.05
             ];
 
+            const yMinLog = Math.max(1, yDomain[0]);
             const y = isLogScale
-                ? d3.scaleLog().domain([Math.max(1, yDomain[0]), yDomain[1]]).range([innerHeight, 0])
-                : d3.scaleLinear().domain([Math.max(0, yDomain[0]), yDomain[1]]).range([innerHeight, 0]);
+                ? d3.scaleLog().domain([yMinLog, Math.max(yMinLog + 1, yDomain[1])]).range([innerHeight, 0])
+                : d3.scaleLinear().domain([Math.max(0, yDomain[0]), Math.max(1, yDomain[1])]).range([innerHeight, 0]);
+
+            // Clip path for stacked layers
+            const clipId = 'portfolio-cost-clip';
+            svg.append('defs')
+                .append('clipPath')
+                .attr('id', clipId)
+                .append('rect')
+                .attr('width', innerWidth)
+                .attr('height', innerHeight);
 
             // Grid Lines
             const drawGrid = (g, scale, axis, size) => {
@@ -63,6 +89,96 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
             svg.append('g').attr('transform', `translate(0,${innerHeight})`).call(g => drawGrid(g, x, d3.axisBottom, innerWidth / 100));
             svg.append('g').call(g => drawGrid(g, y, d3.axisLeft, 5));
 
+            // Transaction history coverage boundaries (subtle vertical dashed lines)
+            if (txCoverage?.startDate && txCoverage?.txCount > 0) {
+                const [domainStart, domainEnd] = x.domain();
+                const lastPointDate = filteredData[filteredData.length - 1]?.date;
+                const markers = [{ dateStr: txCoverage.startDate, label: 'Tx Start' }];
+
+                if (txCoverage.endDate && lastPointDate) {
+                    const gapDays = (new Date(lastPointDate) - new Date(txCoverage.endDate)) / 86400000;
+                    if (gapDays > 7) {
+                        markers.push({ dateStr: txCoverage.endDate, label: 'Tx End' });
+                    }
+                }
+
+                markers.forEach(({ dateStr, label }) => {
+                    const markerDate = new Date(dateStr);
+                    if (markerDate < domainStart || markerDate > domainEnd) return;
+                    const mx = x(markerDate);
+
+                    svg.append('line')
+                        .attr('x1', mx)
+                        .attr('x2', mx)
+                        .attr('y1', 0)
+                        .attr('y2', innerHeight)
+                        .attr('stroke', 'rgba(139, 92, 246, 0.55)')
+                        .attr('stroke-dasharray', '4 4')
+                        .attr('stroke-width', 1.25);
+
+                    const alignEnd = mx > innerWidth - 65;
+                    svg.append('text')
+                        .attr('x', alignEnd ? mx - 5 : mx + 5)
+                        .attr('y', 12)
+                        .attr('text-anchor', alignEnd ? 'end' : 'start')
+                        .style('fill', 'rgba(196, 181, 253, 0.9)')
+                        .style('font-size', '10px')
+                        .style('font-weight', '600')
+                        .text(label);
+                });
+            }
+
+            // Curve Factory
+            const curve = d3.curveMonotoneX; // Smooth lines generally
+
+            // Stacked blue breakdown for Capital Invested (per-symbol cost basis)
+            let costStackSeries = [];
+            let costStackSymbols = [];
+            let costStackColor = () => '#3b82f6';
+            if (showCostStack) {
+                const symSet = new Set();
+                filteredData.forEach(d => {
+                    if (!d.costBySymbol) return;
+                    Object.entries(d.costBySymbol).forEach(([sym, val]) => {
+                        if (val > 0) symSet.add(sym);
+                    });
+                });
+                const lastCosts = filteredData[filteredData.length - 1]?.costBySymbol || {};
+                costStackSymbols = Array.from(symSet).sort((a, b) => {
+                    const diff = (lastCosts[b] || 0) - (lastCosts[a] || 0);
+                    return diff !== 0 ? diff : a.localeCompare(b);
+                });
+                costStackColor = d3.scaleOrdinal(COST_STACK_PALETTE).domain(costStackSymbols);
+
+                const stackRows = filteredData.map(d => {
+                    const row = { date: d.date, totalCost: d.cost || 0 };
+                    costStackSymbols.forEach(sym => {
+                        row[sym] = Math.max(0, d.costBySymbol?.[sym] || 0);
+                    });
+                    return row;
+                });
+
+                costStackSeries = d3.stack().keys(costStackSymbols)(stackRows);
+                const costArea = d3.area()
+                    .x(d => x(new Date(d.data.date)))
+                    .y0(d => y(isLogScale ? Math.max(yMinLog, d[0]) : d[0]))
+                    .y1(d => y(isLogScale ? Math.max(yMinLog, d[1]) : d[1]))
+                    .curve(curve);
+
+                svg.append('g')
+                    .attr('clip-path', `url(#${clipId})`)
+                    .selectAll('.cost-stack-layer')
+                    .data(costStackSeries)
+                    .enter()
+                    .append('path')
+                    .attr('class', 'cost-stack-layer')
+                    .attr('d', costArea)
+                    .attr('fill', d => costStackColor(d.key))
+                    .attr('fill-opacity', 0.45)
+                    .attr('stroke', 'rgba(15, 17, 21, 0.55)')
+                    .attr('stroke-width', 0.7);
+            }
+
             // Shading
             const taxArea = d3.area()
                 .x(d => x(new Date(d.date)))
@@ -73,10 +189,6 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
                 .x(d => x(new Date(d.date)))
                 .y0(d => y(d.netValue))
                 .y1(d => y(d.cost));
-
-            // Curve Factory
-            const curve = d3.curveMonotoneX; // Smooth lines generally
-            // For Yearly ticks, maybe linear is better? But original used standard.
 
             taxArea.curve(curve);
             gainArea.curve(curve);
@@ -175,13 +287,30 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
             });
 
             // Tooltip Card (Date Label + Values)
-            // Simplified: Just showing Date label near top for now, or near cursor
             const tooltipLabel = tooltip.append('text')
                 .attr('x', 10)
-                .attr('y', 0) // slightly above
+                .attr('y', 0)
                 .attr('fill', '#e5e7eb')
                 .style('font-size', '12px')
                 .style('font-weight', 'bold');
+
+            const sliceTip = svg.append('g')
+                .attr('class', 'cost-slice-tip')
+                .style('display', 'none')
+                .style('pointer-events', 'none');
+            const sliceTipBg = sliceTip.append('rect')
+                .attr('fill', 'rgba(15, 17, 21, 0.94)')
+                .attr('stroke', 'rgba(96, 165, 250, 0.55)')
+                .attr('stroke-width', 1)
+                .attr('rx', 6)
+                .attr('ry', 6);
+            const sliceTipDot = sliceTip.append('circle').attr('cx', 10).attr('cy', 12).attr('r', 4);
+            const sliceTipText = sliceTip.append('text')
+                .attr('x', 19)
+                .attr('y', 16)
+                .style('fill', '#e5e7eb')
+                .style('font-size', '11px')
+                .style('font-weight', '600');
 
             // Overlay for capturing events
             svg.append('rect')
@@ -189,22 +318,57 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
                 .attr('height', innerHeight)
                 .attr('fill', 'transparent')
                 .on('mouseover', () => tooltip.style('display', null))
-                .on('mouseout', () => tooltip.style('display', 'none'))
+                .on('mouseout', () => {
+                    tooltip.style('display', 'none');
+                    sliceTip.style('display', 'none');
+                })
                 .on('mousemove', (event) => {
+                    const [ptrX, ptrY] = d3.pointer(event);
                     const bisectDate = d3.bisector(d => new Date(d.date)).left;
-                    const x0 = x.invert(d3.pointer(event)[0]);
+                    const x0 = x.invert(ptrX);
                     const i = bisectDate(filteredData, x0, 1);
                     const d0 = filteredData[i - 1];
                     const d1 = filteredData[i];
                     let d = d0;
+                    let idx = Math.max(0, i - 1);
                     if (d1 && d0) {
-                        d = x0 - new Date(d0.date) > new Date(d1.date) - x0 ? d1 : d0;
+                        if (x0 - new Date(d0.date) > new Date(d1.date) - x0) {
+                            d = d1;
+                            idx = i;
+                        }
                     }
 
                     if (!d) return;
 
                     const tx = x(new Date(d.date));
                     tooltip.attr('transform', `translate(${tx},0)`);
+
+                    // Show hovered blue cost-basis slice when cursor is inside the stack
+                    if (showCostStack && costStackSeries.length > 0) {
+                        const yVal = y.invert(ptrY);
+                        const hoveredLayer = costStackSeries.find(layer => {
+                            const pt = layer[idx];
+                            return pt && yVal >= pt[0] && yVal <= pt[1] && pt[1] > pt[0];
+                        });
+                        if (hoveredLayer) {
+                            const pt = hoveredLayer[idx];
+                            const val = pt[1] - pt[0];
+                            const pct = d.cost > 0 ? (val / d.cost) * 100 : 0;
+                            sliceTipDot.attr('fill', costStackColor(hoveredLayer.key));
+                            const costStr = val >= 1000 ? `$${Math.round(val / 1000)}k` : `$${Math.round(val)}`;
+                            sliceTipText.text(`${hoveredLayer.key} cost: ${costStr} (${pct.toFixed(1)}%)`);
+                            const textWidth = sliceTipText.node().getComputedTextLength();
+                            const tipW = textWidth + 28;
+                            sliceTipBg.attr('width', tipW).attr('height', 24);
+                            const tipX = ptrX + 12 + tipW > innerWidth ? ptrX - tipW - 12 : ptrX + 12;
+                            const tipY = Math.max(4, Math.min(ptrY - 12, innerHeight - 28));
+                            sliceTip.attr('transform', `translate(${Math.max(2, tipX)},${tipY})`).style('display', null);
+                        } else {
+                            sliceTip.style('display', 'none');
+                        }
+                    } else {
+                        sliceTip.style('display', 'none');
+                    }
 
                     // Update points and texts
                     Object.entries(tooltipPoints).forEach(([key, circle]) => {
@@ -250,7 +414,7 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
         renderChart();
         window.addEventListener('resize', renderChart);
         return () => window.removeEventListener('resize', renderChart);
-    }, [historyData, visibleSeries, isLogScale, range, tickMode]);
+    }, [historyData, visibleSeries, isLogScale, range, tickMode, txCoverage]);
 
     const chartTitle = tickMode === 'monthly'
         ? 'Portfolio History (Monthly)'
@@ -258,19 +422,30 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
             ? 'Portfolio History (Yearly)'
             : 'Portfolio History';
 
+    const hasTxCoverage = txCoverage?.txCount > 0 && txCoverage?.startDate && txCoverage?.endDate;
+    const coverageSubtitle = hasTxCoverage
+        ? `Tx history: ${formatCoverageDate(txCoverage.startDate)} – ${formatCoverageDate(txCoverage.endDate)} · Lots fallback outside`
+        : null;
+
     return (
         <div className="card chart-card">
             <div className="card-header">
                 <h3>{chartTitle}</h3>
+                {coverageSubtitle && (
+                    <span className="subtitle" title={`Brokers: ${(txCoverage.brokers || []).join(', ')}`}>
+                        {coverageSubtitle}
+                    </span>
+                )}
             </div>
             <div className="chart-container" ref={containerRef} style={{ height: '350px', position: 'relative' }}>
                 <svg ref={svgRef} />
             </div>
-            <div className="chart-legend" style={{ display: 'flex', gap: '15px', marginTop: '10px', marginLeft: '60px' }}>
+            <div className="chart-legend" style={{ display: 'flex', flexWrap: 'wrap', gap: '15px', marginTop: '10px', marginLeft: '60px' }}>
                 {[
                     { key: 'value', label: 'Market Value', color: '#10b981' },
                     { key: 'netValue', label: 'Net Liquidation', color: '#f59e0b' },
                     { key: 'cost', label: 'Capital Invested', color: '#3b82f6' },
+                    { key: 'costStack', label: 'Cost Breakdown', color: '#60a5fa' },
                     { key: 'tax', label: 'Tax Liability', color: 'rgba(239, 68, 68, 0.7)' }
                 ].map(item => (
                     <div

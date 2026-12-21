@@ -2071,3 +2071,30 @@ body {
         margin-top: 1rem;
     }
 }
+
+/* Transaction History File Chips & Status */
+.file-chip.tx-chip {
+    background: rgba(139, 92, 246, 0.12);
+    border-color: rgba(139, 92, 246, 0.35);
+}
+
+.file-chip.tx-chip.tx-error {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.4);
+}
+
+.tx-badge {
+    font-size: 0.65rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(139, 92, 246, 0.25);
+    color: #c4b5fd;
+}
+
+.file-chip.tx-chip.tx-error .tx-badge {
+    background: rgba(239, 68, 68, 0.25);
+    color: #fca5a5;
+}
