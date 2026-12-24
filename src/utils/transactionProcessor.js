@@ -2,7 +2,7 @@ const SWEEP_MONEY_MARKET_TICKERS = new Set([
     'SWVXX', 'SWGXX', 'SNVXX', 'SWTXX', 'SWYXX', 'SNAXX',
     'SPAXX', 'FDRXX', 'FZFXX', 'SPRXX', 'FCASH',
     'VMFXX', 'VMMXX', 'VUSXX', 'VMRXX',
-    'TTTXX', 'TFDXX', 'MMDA', 'QACDS'
+    'TTTXX', 'TFDXX', 'MMDA', 'QACDS', 'QUBCQ'
 ]);
 
 const SHORT_MONTHS = {

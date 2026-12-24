@@ -55,6 +55,7 @@ describe('transactionProcessor.js', () => {
                 '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
                 '"01/10/2024","Buy","AAPL","APPLE INC","10","$180.00","$0.00","($1,800.00)"',
                 '"01/15/2024","Buy","SWVXX","SCHWAB VALUE ADVANTAGE","1000","$1.00","","($1,000.00)"',
+                '"01/16/2024","Buy","QUBCQ","BANK SWEEP CASH USD","500","$1.00","","($500.00)"',
                 '"02/01/2024","Buy to Open","AAPL 01/15/2027 200.00 C","CALL OPTION","1","$5.00","","($500.00)"',
                 '"03/01/2024","Cash Dividend","AAPL","APPLE INC","","","","$25.00"',
                 '"03/02/2024","Reinvest Dividend","BRK.B","BERKSHIRE HATHAWAY","","","","$50.00"',
