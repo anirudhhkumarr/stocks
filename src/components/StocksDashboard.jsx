@@ -13,7 +13,7 @@ import {
     reconstructPortfolioHistory,
     getRequiredSymbolsAndStartDates
 } from '../utils/transactionProcessor';
-import { fetchStockDataSequential } from '../utils/api';
+import { fetchStockDataSequential, getCachedStockMap } from '../utils/api';
 import { calculateXIRR, calculateXIRRFromCashFlows, getTaxRates, calculateLotTax, calculateTotalTax } from '../utils/calculations';
 
 const StocksDashboard = () => {
@@ -142,14 +142,31 @@ const StocksDashboard = () => {
         const symbols = priceRequirements.symbols;
         if (symbols.length === 0) return;
 
+        let cancelled = false;
+        const cachedMap = getCachedStockMap(symbols, priceRequirements.startDates);
+        if (Object.keys(cachedMap).length > 0) {
+            setPrices(prev => ({ ...prev, ...cachedMap }));
+        }
+
         const fetchAll = async () => {
-            const newPrices = await fetchStockDataSequential(symbols, prices, priceRequirements.startDates);
-            if (Object.keys(newPrices).length > 0) {
+            const seed = { ...prices, ...cachedMap };
+            const newPrices = await fetchStockDataSequential(
+                symbols,
+                seed,
+                priceRequirements.startDates,
+                (symbol, data) => {
+                    if (!cancelled) {
+                        setPrices(prev => ({ ...prev, [symbol]: data }));
+                    }
+                }
+            );
+            if (!cancelled && Object.keys(newPrices).length > 0) {
                 setPrices(prev => ({ ...prev, ...newPrices }));
             }
         };
 
         fetchAll();
+        return () => { cancelled = true; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [symbolsKey, startDatesKey]);
 

@@ -173,4 +173,24 @@ describe('api.js', () => {
         expect(globalThis.fetch).toHaveBeenCalledTimes(1);
         expect(data).toEqual({ [MOCK_DATE]: MOCK_PRICE });
     });
+
+    it('should return all cached symbols instantly without sleeping or fetching', async () => {
+        const now = Date.now();
+        localStorageStore['stock_cache_AAPL'] = JSON.stringify({ data: { '2024-01-01': 180 }, timestamp: now });
+        localStorageStore['stock_cache_MSFT'] = JSON.stringify({ data: { '2024-01-01': 400 }, timestamp: now });
+
+        const results = await fetchStockDataSequential(['AAPL', 'MSFT']);
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(results).toEqual({
+            AAPL: { '2024-01-01': 180 },
+            MSFT: { '2024-01-01': 400 }
+        });
+    });
+
+    it('should fail fast on 404 without retrying', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+        const data = await fetchStockData('INVALIDSYM');
+        expect(data).toBeNull();
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    });
 });

@@ -1,8 +1,8 @@
 // src/utils/api.js
 
-const MAX_RETRIES = 3;
-const BASE_DELAY_MS = 2000;
-const INTER_REQUEST_DELAY_MS = 1500;
+const MAX_RETRIES = 2;
+const BASE_DELAY_MS = 1500;
+const INTER_REQUEST_DELAY_MS = 400;
 const TODAY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour for today's price updates
 const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 1 week for historical data
 
@@ -82,6 +82,15 @@ async function fetchLiveYahoo(symbol, startDate = null) {
             const proxyUrl = `https://stocks-proxy.anirudhkumar.workers.dev/?${encodeURIComponent(targetUrl)}`;
 
             const response = await fetch(proxyUrl);
+            if (response.status === 404) {
+                console.warn(`Symbol not found (${symbol}): HTTP 404`);
+                return null;
+            }
+            if (response.status === 429) {
+                console.warn(`Rate limited fetching ${symbol}: HTTP 429`);
+                if (attempt >= 1) return null;
+                throw new Error('Proxy status 429');
+            }
             if (!response.ok) throw new Error(`Proxy status ${response.status}`);
 
             const json = await response.json();
@@ -142,12 +151,27 @@ export async function fetchStockData(symbol, startDate = null) {
 }
 
 /**
- * Fetch multiple symbols sequentially with a delay between each request.
+ * Hydrate fresh cached prices synchronously (0 network calls, 0 delay).
  */
-export async function fetchStockDataSequential(symbols, existingData = {}, startDates = {}) {
+export function getCachedStockMap(symbols, startDates = {}) {
+    const map = {};
+    for (const symbol of symbols) {
+        const cached = getCached(symbol, startDates[symbol] || null);
+        if (cached && cached.isFresh && cached.data) {
+            map[symbol] = cached.data;
+        }
+    }
+    return map;
+}
+
+/**
+ * Fetch multiple symbols sequentially, skipping delays for cache hits.
+ */
+export async function fetchStockDataSequential(symbols, existingData = {}, startDates = {}, onSymbolLoaded = null) {
     const results = {};
-    for (let i = 0; i < symbols.length; i++) {
-        const symbol = symbols[i];
+    const toFetch = [];
+
+    for (const symbol of symbols) {
         const startDate = startDates[symbol] || null;
 
         if (existingData[symbol]) {
@@ -163,15 +187,29 @@ export async function fetchStockDataSequential(symbols, existingData = {}, start
             }
         }
 
-        const data = await fetchStockData(symbol, startDate);
-        if (data) results[symbol] = data;
+        const cached = getCached(symbol, startDate);
+        if (cached && cached.isFresh && cached.data) {
+            results[symbol] = cached.data;
+            continue;
+        }
 
-        // Delay only when the next symbol will need a live fetch
-        const nextSymbol = symbols[i + 1];
-        const nextCached = getCached(nextSymbol, startDates[nextSymbol]);
-        if (i < symbols.length - 1 && (!existingData[nextSymbol] || (!nextCached || !nextCached.isFresh))) {
+        toFetch.push({ symbol, startDate });
+    }
+
+    for (let i = 0; i < toFetch.length; i++) {
+        const { symbol, startDate } = toFetch[i];
+        const data = await fetchStockData(symbol, startDate);
+        if (data) {
+            results[symbol] = data;
+            if (typeof onSymbolLoaded === 'function') {
+                onSymbolLoaded(symbol, data);
+            }
+        }
+
+        if (i < toFetch.length - 1) {
             await sleep(INTER_REQUEST_DELAY_MS);
         }
     }
+
     return results;
 }

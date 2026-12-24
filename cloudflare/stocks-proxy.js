@@ -1,5 +1,7 @@
+const CACHE_TTL_SECONDS = 900; // 15 minutes
+
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
@@ -18,11 +20,11 @@ export default {
       return new Response('Invalid target URL encoding', { status: 400, headers: cors(request) });
     }
 
-    return await proxyRequest(request, targetUrl);
+    return await proxyRequest(request, targetUrl, ctx);
   },
 };
 
-async function proxyRequest(request, targetUrl) {
+async function proxyRequest(request, targetUrl, ctx) {
   let target;
   try {
     target = new URL(targetUrl);
@@ -33,6 +35,21 @@ async function proxyRequest(request, targetUrl) {
   // Allow only yahoo finance domain for security
   if (!target.hostname.endsWith('yahoo.com')) {
     return new Response('Forbidden host.', { status: 403, headers: cors(request) });
+  }
+
+  const isCacheable = request.method === 'GET';
+  const cacheKey = isCacheable
+    ? new Request(`https://stocks-proxy-cache.internal/${encodeURIComponent(target.toString())}`)
+    : null;
+
+  if (isCacheable) {
+    const cached = await caches.default.match(cacheKey);
+    if (cached) {
+      const hit = new Response(cached.body, cached);
+      cors(request).forEach((value, key) => hit.headers.set(key, value));
+      hit.headers.set('X-Proxy-Cache', 'HIT');
+      return hit;
+    }
   }
 
   const headers = new Headers(request.headers);
@@ -50,8 +67,31 @@ async function proxyRequest(request, targetUrl) {
     redirect: 'follow',
   });
 
-  const response = new Response(upstream.body, upstream);
+  const bodyBytes = await upstream.arrayBuffer();
+  const response = new Response(bodyBytes, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: upstream.headers,
+  });
   cors(request).forEach((value, key) => response.headers.set(key, value));
+  response.headers.set('X-Proxy-Cache', 'MISS');
+
+  if (isCacheable && upstream.status === 200) {
+    const cacheHeaders = new Headers(response.headers);
+    cacheHeaders.set('Cache-Control', `public, max-age=${CACHE_TTL_SECONDS}`);
+    const cacheResponse = new Response(bodyBytes, {
+      status: 200,
+      statusText: 'OK',
+      headers: cacheHeaders,
+    });
+    const putPromise = caches.default.put(cacheKey, cacheResponse);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  }
+
   return response;
 }
 
