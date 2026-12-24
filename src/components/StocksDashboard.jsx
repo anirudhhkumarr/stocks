@@ -383,7 +383,6 @@ const StocksDashboard = () => {
                     setRange={setRange}
                     isLogScale={isLogScale}
                     tickMode={tickMode}
-                    txCoverage={txData.coverage}
                 />
                 <TaxSimulator
                     dataPoints={taxSimData}

@@ -8,14 +8,7 @@ const COST_STACK_PALETTE = [
     '#1e40af', '#93c5fd', '#0369a1', '#4338ca', '#7dd3fc'
 ];
 
-const formatCoverageDate = (dateStr) => {
-    if (!dateStr) return '';
-    const d = new Date(`${dateStr}T00:00:00Z`);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
-};
-
-const PortfolioChart = ({ historyData, range, isLogScale, tickMode, txCoverage }) => {
+const PortfolioChart = ({ historyData, range, isLogScale, tickMode }) => {
     const svgRef = useRef(null);
     const containerRef = useRef(null);
     const [visibleSeries, setVisibleSeries] = useState({
@@ -88,45 +81,6 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode, txCoverage }
 
             svg.append('g').attr('transform', `translate(0,${innerHeight})`).call(g => drawGrid(g, x, d3.axisBottom, innerWidth / 100));
             svg.append('g').call(g => drawGrid(g, y, d3.axisLeft, 5));
-
-            // Transaction history coverage boundaries (subtle vertical dashed lines)
-            if (txCoverage?.startDate && txCoverage?.txCount > 0) {
-                const [domainStart, domainEnd] = x.domain();
-                const lastPointDate = filteredData[filteredData.length - 1]?.date;
-                const markers = [{ dateStr: txCoverage.startDate, label: 'Tx Start' }];
-
-                if (txCoverage.endDate && lastPointDate) {
-                    const gapDays = (new Date(lastPointDate) - new Date(txCoverage.endDate)) / 86400000;
-                    if (gapDays > 7) {
-                        markers.push({ dateStr: txCoverage.endDate, label: 'Tx End' });
-                    }
-                }
-
-                markers.forEach(({ dateStr, label }) => {
-                    const markerDate = new Date(dateStr);
-                    if (markerDate < domainStart || markerDate > domainEnd) return;
-                    const mx = x(markerDate);
-
-                    svg.append('line')
-                        .attr('x1', mx)
-                        .attr('x2', mx)
-                        .attr('y1', 0)
-                        .attr('y2', innerHeight)
-                        .attr('stroke', 'rgba(139, 92, 246, 0.55)')
-                        .attr('stroke-dasharray', '4 4')
-                        .attr('stroke-width', 1.25);
-
-                    const alignEnd = mx > innerWidth - 65;
-                    svg.append('text')
-                        .attr('x', alignEnd ? mx - 5 : mx + 5)
-                        .attr('y', 12)
-                        .attr('text-anchor', alignEnd ? 'end' : 'start')
-                        .style('fill', 'rgba(196, 181, 253, 0.9)')
-                        .style('font-size', '10px')
-                        .style('font-weight', '600')
-                        .text(label);
-                });
-            }
 
             // Curve Factory
             const curve = d3.curveMonotoneX; // Smooth lines generally
@@ -414,7 +368,7 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode, txCoverage }
         renderChart();
         window.addEventListener('resize', renderChart);
         return () => window.removeEventListener('resize', renderChart);
-    }, [historyData, visibleSeries, isLogScale, range, tickMode, txCoverage]);
+    }, [historyData, visibleSeries, isLogScale, range, tickMode]);
 
     const chartTitle = tickMode === 'monthly'
         ? 'Portfolio History (Monthly)'
@@ -422,20 +376,10 @@ const PortfolioChart = ({ historyData, range, isLogScale, tickMode, txCoverage }
             ? 'Portfolio History (Yearly)'
             : 'Portfolio History';
 
-    const hasTxCoverage = txCoverage?.txCount > 0 && txCoverage?.startDate && txCoverage?.endDate;
-    const coverageSubtitle = hasTxCoverage
-        ? `Tx history: ${formatCoverageDate(txCoverage.startDate)} – ${formatCoverageDate(txCoverage.endDate)} · Lots fallback outside`
-        : null;
-
     return (
         <div className="card chart-card">
             <div className="card-header">
                 <h3>{chartTitle}</h3>
-                {coverageSubtitle && (
-                    <span className="subtitle" title={`Brokers: ${(txCoverage.brokers || []).join(', ')}`}>
-                        {coverageSubtitle}
-                    </span>
-                )}
             </div>
             <div className="chart-container" ref={containerRef} style={{ height: '350px', position: 'relative' }}>
                 <svg ref={svgRef} />
