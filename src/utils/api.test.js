@@ -194,3 +194,76 @@ describe('api.js', () => {
         expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('fetchExtendedQuote', () => {
+    let localStorageStore = {};
+
+    beforeEach(() => {
+        localStorageStore = {};
+        vi.stubGlobal('localStorage', {
+            getItem: vi.fn((key) => localStorageStore[key] || null),
+            setItem: vi.fn((key, value) => {
+                localStorageStore[key] = value.toString();
+            }),
+            removeItem: vi.fn((key) => {
+                delete localStorageStore[key];
+            }),
+        });
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    it('extracts latest non-null after-hours candle and maps late EST timestamp to US trading date', async () => {
+        // 2026-12-24T00:59:00Z = 2026-12-23T19:59:00 EST (after-hours on Dec 23)
+        const lateEstTs = Math.floor(Date.UTC(2026, 11, 24, 0, 59, 0) / 1000);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                chart: {
+                    result: [{
+                        meta: {
+                            gmtoffset: -18000,
+                            regularMarketPrice: 345.67,
+                            currentTradingPeriod: {
+                                pre: { start: lateEstTs - 50000, end: lateEstTs - 37800 },
+                                regular: { start: lateEstTs - 37800, end: lateEstTs - 14400 },
+                                post: { start: lateEstTs - 14400, end: lateEstTs + 60 },
+                            },
+                        },
+                        timestamp: [lateEstTs - 60, lateEstTs, lateEstTs + 30],
+                        indicators: {
+                            quote: [{ close: [345.4, 345.53, null] }],
+                        },
+                    }],
+                },
+            }),
+        }));
+
+        const { fetchExtendedQuote } = await import('./api.js');
+        const quote = await fetchExtendedQuote('AAPL');
+        expect(decodeURIComponent(globalThis.fetch.mock.calls[0][0])).toContain('includePrePost=true');
+        expect(quote).toEqual({
+            price: 345.53,
+            date: '2026-12-23',
+            timestamp: lateEstTs,
+            regularPrice: 345.67,
+            session: 'post',
+        });
+
+        // Second call within 5 minutes should hit cache
+        const cached = await fetchExtendedQuote('AAPL');
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect(cached).toEqual(quote);
+    });
+
+    it('returns null when HTTP response fails', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+        const { fetchExtendedQuote } = await import('./api.js');
+        const quote = await fetchExtendedQuote('MISSING');
+        expect(quote).toBeNull();
+    });
+});

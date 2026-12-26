@@ -1,11 +1,34 @@
 import { formatCurrency, formatPercent } from '../utils/calculations';
 
-const SummaryRibbon = ({ stats, netGainStats }) => {
+const SummaryRibbon = ({ stats, netGainStats, extSession }) => {
+    const extTooltip = extSession
+        ? `${extSession.label === 'PM' ? 'Pre-market' : 'After-hours'} quote (${extSession.count} symbol${extSession.count === 1 ? '' : 's'})${extSession.latestTime ? ` · ${extSession.latestTime}` : ''}`
+        : '';
+
     return (
         <section className="summary-ribbon">
             {/* Pillar 1: Valuation */}
             <div className="stat-card">
-                <div className="card-title">Portfolio Valuation</div>
+                <div className="card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span>Portfolio Valuation</span>
+                    {extSession && (
+                        <span
+                            title={extTooltip}
+                            style={{
+                                fontSize: '0.65rem',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '999px',
+                                background: 'rgba(56, 189, 248, 0.15)',
+                                color: '#38bdf8',
+                                border: '1px solid rgba(56, 189, 248, 0.35)',
+                                letterSpacing: '0.06em',
+                            }}
+                        >
+                            {extSession.label}
+                        </span>
+                    )}
+                </div>
                 <div className={`primary-value ${stats.totalValue >= 0 ? 'positive' : 'negative'}`} id="totalValue">
                     {stats.totalValue ? formatCurrency(stats.totalValue) : 'Loading...'}
                 </div>

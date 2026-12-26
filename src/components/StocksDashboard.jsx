@@ -13,7 +13,7 @@ import {
     reconstructPortfolioHistory,
     getRequiredSymbolsAndStartDates
 } from '../utils/transactionProcessor';
-import { fetchStockDataSequential, getCachedStockMap } from '../utils/api';
+import { fetchStockDataSequential, getCachedStockMap, fetchExtendedQuotesSequential } from '../utils/api';
 import { calculateXIRR, calculateXIRRFromCashFlows, getTaxRates, calculateLotTax, calculateTotalTax } from '../utils/calculations';
 
 const StocksDashboard = () => {
@@ -31,6 +31,8 @@ const StocksDashboard = () => {
     });
     const [portfolio, setPortfolio] = useState({ lots: [], summary: { totalCost: 0, stocks: {} } });
     const [prices, setPrices] = useState({});
+    const [extendedQuotes, setExtendedQuotes] = useState({});
+    const [includeExtHours, setIncludeExtHours] = useState(() => localStorage.getItem('includeExtHours') !== 'false');
     const [w2Income, setW2Income] = useState(() => parseFloat(localStorage.getItem('w2Income')) || 175000);
     const [targetAmount, setTargetAmount] = useState(() => parseFloat(localStorage.getItem('targetLiquidation')) || 0);
     const [historyData, setHistoryData] = useState([]);
@@ -45,7 +47,8 @@ const StocksDashboard = () => {
         localStorage.setItem('portfolio_transaction_files', JSON.stringify(transactionFiles));
         localStorage.setItem('w2Income', w2Income);
         localStorage.setItem('targetLiquidation', targetAmount);
-    }, [files, transactionFiles, w2Income, targetAmount]);
+        localStorage.setItem('includeExtHours', String(includeExtHours));
+    }, [files, transactionFiles, w2Income, targetAmount, includeExtHours]);
 
     const ingestFiles = useCallback((newFilesList, defaultBucket) => {
         const lotUpdates = {};
@@ -170,13 +173,75 @@ const StocksDashboard = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [symbolsKey, startDatesKey]);
 
+    // Fetch extended-hours quotes only for open-lot symbols when enabled
+    const openSymbols = useMemo(
+        () => Array.from(new Set(portfolio.lots.map(l => l.symbol))).sort(),
+        [portfolio.lots]
+    );
+    const openSymbolsKey = openSymbols.join(',');
+    useEffect(() => {
+        if (!includeExtHours || openSymbols.length === 0) return;
+
+        let cancelled = false;
+        fetchExtendedQuotesSequential(openSymbols, (symbol, quote) => {
+            if (!cancelled) {
+                setExtendedQuotes(prev => ({ ...prev, [symbol]: quote }));
+            }
+        });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [includeExtHours, openSymbolsKey]);
+
+    // Merge extended-hours quotes onto daily closes only when enabled and not older than the latest daily bar
+    const effectivePrices = useMemo(() => {
+        if (!includeExtHours || Object.keys(extendedQuotes).length === 0) return prices;
+        const merged = { ...prices };
+        for (const [symbol, quote] of Object.entries(extendedQuotes)) {
+            const history = prices[symbol];
+            if (!history || !quote?.price || !quote?.date) continue;
+            const dates = Object.keys(history).sort();
+            const latestDailyDate = dates[dates.length - 1];
+            if (!latestDailyDate || quote.date >= latestDailyDate) {
+                merged[symbol] = { ...history, [quote.date]: quote.price };
+            }
+        }
+        return merged;
+    }, [includeExtHours, extendedQuotes, prices]);
+
+    // Summarize active pre-market / after-hours session for SummaryRibbon badge
+    const extSession = useMemo(() => {
+        if (!includeExtHours) return null;
+        let count = 0;
+        let latestTs = 0;
+        let session = null;
+        for (const symbol of openSymbols) {
+            const quote = extendedQuotes[symbol];
+            if (!quote || (quote.session !== 'pre' && quote.session !== 'post')) continue;
+            const history = prices[symbol];
+            const dates = history ? Object.keys(history).sort() : [];
+            const latestDailyDate = dates[dates.length - 1];
+            if (latestDailyDate && quote.date < latestDailyDate) continue;
+            count++;
+            if (quote.timestamp >= latestTs) {
+                latestTs = quote.timestamp;
+                session = quote.session;
+            }
+        }
+        if (count === 0 || !session) return null;
+        return {
+            label: session === 'pre' ? 'PM' : 'AH',
+            count,
+            latestTime: latestTs ? new Date(latestTs * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '',
+        };
+    }, [includeExtHours, openSymbols, extendedQuotes, prices]);
+
     // Helper to get latest price for a symbol
     const getLatestPrice = useCallback((symbol) => {
-        const history = prices[symbol];
+        const history = effectivePrices[symbol];
         if (!history) return 0;
         const dates = Object.keys(history).sort();
         return history[dates[dates.length - 1]] || 0;
-    }, [prices]);
+    }, [effectivePrices]);
 
     // Calculate Derivatives
     const activeLots = useMemo(() => {
@@ -248,8 +313,8 @@ const StocksDashboard = () => {
 
     // Reconstruct historical tranches and XIRR cash flows when transaction history is provided
     const reconstructedHistory = useMemo(
-        () => reconstructPortfolioHistory(activeLots, txData, prices),
-        [activeLots, txData, prices]
+        () => reconstructPortfolioHistory(activeLots, txData, effectivePrices),
+        [activeLots, txData, effectivePrices]
     );
 
     const txSummary = useMemo(() => ({
@@ -290,7 +355,7 @@ const StocksDashboard = () => {
 
     // History Data Prep (uses reconstructed tranches for accurate history where tx CSVs exist,
     // falling back to open lot buy dates outside covered intervals)
-    const pricesCount = Object.keys(prices).length;
+    const pricesCount = Object.keys(effectivePrices).length;
     const historyTranches = reconstructedHistory.tranches;
 
     useEffect(() => {
@@ -303,7 +368,7 @@ const StocksDashboard = () => {
 
         // Union all dates across all fetched symbol histories
         const allDatesSet = new Set();
-        Object.values(prices).forEach(history => {
+        Object.values(effectivePrices).forEach(history => {
             if (history) {
                 Object.keys(history).forEach(d => allDatesSet.add(d));
             }
@@ -326,7 +391,7 @@ const StocksDashboard = () => {
             const dateObj = new Date(date);
 
             historyTranches.forEach(tranche => {
-                let p = prices[tranche.symbol]?.[date];
+                let p = effectivePrices[tranche.symbol]?.[date];
                 if (p !== undefined && p !== null && !isNaN(p)) {
                     lastKnownPrice[tranche.symbol] = p;
                 } else {
@@ -359,7 +424,7 @@ const StocksDashboard = () => {
         });
         setHistoryData(hist);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [pricesCount, w2Income, prices, historyTranches]);
+    }, [pricesCount, w2Income, effectivePrices, historyTranches]);
 
     return (
         <div className="stocks-dashboard">
@@ -375,13 +440,20 @@ const StocksDashboard = () => {
                 txSummary={txSummary}
             />
 
-            <SummaryRibbon stats={stats} netGainStats={netGainStats} />
+            <SummaryRibbon stats={stats} netGainStats={netGainStats} extSession={extSession} />
 
             <div className="filter-ribbon card" style={{ marginTop: '1rem', padding: '10px 20px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '20px', flexWrap: 'wrap' }}>
                 <div className="filter-group" style={{ display: 'flex', gap: '5px' }}>
                     <button className={`filter-btn ${isLogScale ? 'active' : ''}`} onClick={() => setIsLogScale(!isLogScale)}>Log</button>
                     <button className={`filter-btn ${tickMode === 'monthly' ? 'active' : ''}`} onClick={() => setTickMode(prev => prev === 'monthly' ? 'default' : 'monthly')}>Monthly</button>
                     <button className={`filter-btn ${tickMode === 'yearly' ? 'active' : ''}`} onClick={() => setTickMode(prev => prev === 'yearly' ? 'default' : 'yearly')}>Yearly</button>
+                    <button
+                        className={`filter-btn ${includeExtHours ? 'active' : ''}`}
+                        onClick={() => setIncludeExtHours(prev => !prev)}
+                        title="Include pre-market and after-hours quotes for open positions"
+                    >
+                        Ext Hours
+                    </button>
                 </div>
                 <div className="divider" style={{ width: '1px', height: '20px', background: 'var(--border-color)' }} />
                 <div className="filter-group" style={{ display: 'flex', gap: '5px' }}>
@@ -414,7 +486,7 @@ const StocksDashboard = () => {
                     <TradeBubbleChart
                         lots={planLots}
                         allLots={activeLots}
-                        prices={prices}
+                        prices={effectivePrices}
                         range={range}
                         isLogScale={isLogScale}
                         tickMode={tickMode}
@@ -426,7 +498,7 @@ const StocksDashboard = () => {
 
             <PortfolioRebalancer
                 activeLots={activeLots}
-                prices={prices}
+                prices={effectivePrices}
                 w2Income={w2Income}
                 totalValue={totalValue}
             />
