@@ -36,10 +36,15 @@ describe('api.js', () => {
             }),
         });
 
-        // Mock fetch
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-            ok: true,
-            json: async () => MOCK_YAHOO_RESPONSE,
+        // Mock fetch (only daily URL returns candles by default)
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url) => {
+            if (decodeURIComponent(String(url)).includes('includePrePost=true')) {
+                return { ok: true, json: async () => ({ chart: { result: [] } }) };
+            }
+            return {
+                ok: true,
+                json: async () => MOCK_YAHOO_RESPONSE,
+            };
         }));
         
         vi.useFakeTimers();
@@ -53,8 +58,8 @@ describe('api.js', () => {
     it('should fetch live data if cache is empty and store it in localStorage', async () => {
         const data = await fetchStockData(MOCK_SYMBOL);
         
-        // Check fetch was called
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        // Check fetch was called (daily + extended-hours)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         const fetchUrl = globalThis.fetch.mock.calls[0][0];
         expect(fetchUrl).toContain(MOCK_SYMBOL);
         
@@ -73,6 +78,31 @@ describe('api.js', () => {
         const cachedObj = JSON.parse(cachedStr);
         expect(cachedObj.data).toEqual({ [MOCK_DATE]: MOCK_PRICE });
         expect(cachedObj.timestamp).toBeDefined();
+    });
+
+    it('should overlay extended-hours candle onto priceMap using exchange gmtoffset', async () => {
+        // 2026-12-24T00:59:00Z = 2026-12-23T19:59:00 EST (after-hours on Dec 23)
+        const lateEstTs = Math.floor(Date.UTC(2026, 11, 24, 0, 59, 0) / 1000);
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url) => {
+            if (decodeURIComponent(String(url)).includes('includePrePost=true')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        chart: {
+                            result: [{
+                                meta: { gmtoffset: -18000 },
+                                timestamp: [lateEstTs - 60, lateEstTs, lateEstTs + 30],
+                                indicators: { quote: [{ close: [345.4, 345.53, null] }] },
+                            }],
+                        },
+                    }),
+                };
+            }
+            return { ok: true, json: async () => MOCK_YAHOO_RESPONSE };
+        }));
+
+        const data = await fetchStockData(MOCK_SYMBOL);
+        expect(data).toEqual({ [MOCK_DATE]: MOCK_PRICE, '2026-12-23': 345.53 });
     });
 
     it('should return cached data if available and less than 1 hour old', async () => {
@@ -102,8 +132,8 @@ describe('api.js', () => {
 
         const data = await fetchStockData(MOCK_SYMBOL);
         
-        // Fetch SHOULD be called to refresh today's price
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        // Fetch SHOULD be called to refresh today's price (daily + extended-hours)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         
         // Should return merged data preserving historical points
         expect(data).toEqual({ '2023-01-01': 100, [MOCK_DATE]: MOCK_PRICE });
@@ -118,8 +148,8 @@ describe('api.js', () => {
 
         const data = await fetchStockData(MOCK_SYMBOL);
 
-        // Fetch SHOULD be called
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        // Fetch SHOULD be called (daily + extended-hours)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         expect(localStorage.removeItem).toHaveBeenCalledWith(`stock_cache_${MOCK_SYMBOL}`);
         expect(data).toEqual({ [MOCK_DATE]: MOCK_PRICE });
     });
@@ -138,8 +168,8 @@ describe('api.js', () => {
         await vi.runAllTimersAsync();
         const results = await promise;
         
-        // AAPL should come from cache, MSFT from fetch
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        // AAPL should come from cache, MSFT from fetch (daily + extended-hours)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         expect(globalThis.fetch.mock.calls[0][0]).toContain('MSFT');
         
         expect(results).toEqual({
@@ -152,7 +182,7 @@ describe('api.js', () => {
         const startDate = '2015-06-01';
         await fetchStockData(MOCK_SYMBOL, startDate);
 
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         const fetchUrl = decodeURIComponent(globalThis.fetch.mock.calls[0][0]);
         expect(fetchUrl).toContain('period1=');
         // period1 should be before June 2015 timestamp (approx 1433116800 - margin)
@@ -169,8 +199,8 @@ describe('api.js', () => {
         // Request requires history back to 2018-05-10
         const data = await fetchStockData(MOCK_SYMBOL, '2018-05-10');
 
-        // Should invalidate old cache and fetch live
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        // Should invalidate old cache and fetch live (daily + extended-hours)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
         expect(data).toEqual({ [MOCK_DATE]: MOCK_PRICE });
     });
 
@@ -192,78 +222,5 @@ describe('api.js', () => {
         const data = await fetchStockData('INVALIDSYM');
         expect(data).toBeNull();
         expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-    });
-});
-
-describe('fetchExtendedQuote', () => {
-    let localStorageStore = {};
-
-    beforeEach(() => {
-        localStorageStore = {};
-        vi.stubGlobal('localStorage', {
-            getItem: vi.fn((key) => localStorageStore[key] || null),
-            setItem: vi.fn((key, value) => {
-                localStorageStore[key] = value.toString();
-            }),
-            removeItem: vi.fn((key) => {
-                delete localStorageStore[key];
-            }),
-        });
-        vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-        vi.restoreAllMocks();
-        vi.useRealTimers();
-    });
-
-    it('extracts latest non-null after-hours candle and maps late EST timestamp to US trading date', async () => {
-        // 2026-12-24T00:59:00Z = 2026-12-23T19:59:00 EST (after-hours on Dec 23)
-        const lateEstTs = Math.floor(Date.UTC(2026, 11, 24, 0, 59, 0) / 1000);
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                chart: {
-                    result: [{
-                        meta: {
-                            gmtoffset: -18000,
-                            regularMarketPrice: 345.67,
-                            currentTradingPeriod: {
-                                pre: { start: lateEstTs - 50000, end: lateEstTs - 37800 },
-                                regular: { start: lateEstTs - 37800, end: lateEstTs - 14400 },
-                                post: { start: lateEstTs - 14400, end: lateEstTs + 60 },
-                            },
-                        },
-                        timestamp: [lateEstTs - 60, lateEstTs, lateEstTs + 30],
-                        indicators: {
-                            quote: [{ close: [345.4, 345.53, null] }],
-                        },
-                    }],
-                },
-            }),
-        }));
-
-        const { fetchExtendedQuote } = await import('./api.js');
-        const quote = await fetchExtendedQuote('AAPL');
-        expect(decodeURIComponent(globalThis.fetch.mock.calls[0][0])).toContain('includePrePost=true');
-        expect(quote).toEqual({
-            price: 345.53,
-            date: '2026-12-23',
-            timestamp: lateEstTs,
-            regularPrice: 345.67,
-            session: 'post',
-        });
-
-        // Second call within 5 minutes should hit cache
-        const cached = await fetchExtendedQuote('AAPL');
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-        expect(cached).toEqual(quote);
-    });
-
-    it('returns null when HTTP response fails', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
-        const { fetchExtendedQuote } = await import('./api.js');
-        const quote = await fetchExtendedQuote('MISSING');
-        expect(quote).toBeNull();
     });
 });

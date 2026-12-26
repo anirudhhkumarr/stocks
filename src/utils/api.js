@@ -5,7 +5,6 @@ const BASE_DELAY_MS = 1500;
 const INTER_REQUEST_DELAY_MS = 400;
 const TODAY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour for today's price updates
 const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 1 week for historical data
-const EXT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for extended-hours quotes
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -112,6 +111,7 @@ async function fetchLiveYahoo(symbol, startDate = null) {
             }
 
             if (Object.keys(priceMap).length === 0) throw new Error('Empty price data');
+            await overlayExtendedHourPrice(symbol, priceMap);
             return priceMap;
         } catch (e) {
             if (attempt === MAX_RETRIES) {
@@ -121,6 +121,36 @@ async function fetchLiveYahoo(symbol, startDate = null) {
         }
     }
     return null;
+}
+
+async function overlayExtendedHourPrice(symbol, priceMap) {
+    try {
+        const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=1d&interval=1m&includePrePost=true`;
+        const response = await fetch(`https://stocks-proxy.anirudhkumar.workers.dev/?${encodeURIComponent(targetUrl)}`);
+        if (!response.ok) return;
+        const json = await response.json();
+        const result = json.chart?.result?.[0];
+        if (!result) return;
+
+        const closes = result.indicators?.quote?.[0]?.close || [];
+        const timestamps = result.timestamp || [];
+        let lastIdx = -1;
+        for (let i = closes.length - 1; i >= 0; i--) {
+            if (typeof closes[i] === 'number' && Number.isFinite(closes[i]) && closes[i] > 0) {
+                lastIdx = i;
+                break;
+            }
+        }
+        if (lastIdx < 0 || !timestamps[lastIdx]) return;
+
+        // Use exchange gmtoffset so late after-hours candles (e.g. 7:30 PM ET) map to the US trading date
+        const gmtOffset = typeof result.meta?.gmtoffset === 'number' ? result.meta.gmtoffset : -18000;
+        const extDate = new Date((timestamps[lastIdx] + gmtOffset) * 1000).toISOString().split('T')[0];
+        const latestDailyDate = Object.keys(priceMap).sort().pop();
+        if (!latestDailyDate || extDate >= latestDailyDate) {
+            priceMap[extDate] = closes[lastIdx];
+        }
+    } catch { /* keep daily closes if extended-hours feed is unavailable */ }
 }
 
 export async function fetchStockData(symbol, startDate = null) {
@@ -212,96 +242,5 @@ export async function fetchStockDataSequential(symbols, existingData = {}, start
         }
     }
 
-    return results;
-}
-
-function getCachedExtendedQuote(symbol) {
-    try {
-        const raw = localStorage.getItem(`ext_cache_${symbol}`);
-        if (!raw) return null;
-        const { data, timestamp } = JSON.parse(raw);
-        if (Date.now() - timestamp < EXT_CACHE_TTL_MS && data) {
-            return data;
-        }
-    } catch { /* ignore corrupt cache */ }
-    return null;
-}
-
-function setCachedExtendedQuote(symbol, data) {
-    try {
-        localStorage.setItem(`ext_cache_${symbol}`, JSON.stringify({ data, timestamp: Date.now() }));
-    } catch { /* ignore quota errors */ }
-}
-
-/**
- * Fetch latest pre-market / regular / after-hours quote via Yahoo 1m chart with includePrePost=true.
- * Uses exchange gmtoffset so late after-hours candles (e.g. 7:30 PM ET) map to the US trading date.
- */
-export async function fetchExtendedQuote(symbol) {
-    const cached = getCachedExtendedQuote(symbol);
-    if (cached) return cached;
-
-    const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=1d&interval=1m&includePrePost=true`;
-    const proxyUrl = `https://stocks-proxy.anirudhkumar.workers.dev/?${encodeURIComponent(targetUrl)}`;
-
-    try {
-        const response = await fetch(proxyUrl);
-        if (!response.ok) return null;
-        const json = await response.json();
-        const result = json.chart?.result?.[0];
-        if (!result) return null;
-
-        const closes = result.indicators?.quote?.[0]?.close || [];
-        const timestamps = result.timestamp || [];
-        let lastIdx = -1;
-        for (let i = closes.length - 1; i >= 0; i--) {
-            if (typeof closes[i] === 'number' && Number.isFinite(closes[i]) && closes[i] > 0) {
-                lastIdx = i;
-                break;
-            }
-        }
-        if (lastIdx < 0 || !timestamps[lastIdx]) return null;
-
-        const ts = timestamps[lastIdx];
-        const meta = result.meta || {};
-        const gmtOffset = typeof meta.gmtoffset === 'number' ? meta.gmtoffset : -18000;
-        const date = new Date((ts + gmtOffset) * 1000).toISOString().split('T')[0];
-
-        const periods = meta.currentTradingPeriod || {};
-        let session = 'regular';
-        if (periods.post && ts > periods.regular?.end) session = 'post';
-        else if (periods.pre && periods.regular && ts < periods.regular.start) session = 'pre';
-
-        const quote = {
-            price: closes[lastIdx],
-            date,
-            timestamp: ts,
-            regularPrice: typeof meta.regularMarketPrice === 'number' ? meta.regularMarketPrice : null,
-            session,
-        };
-        setCachedExtendedQuote(symbol, quote);
-        return quote;
-    } catch (e) {
-        console.warn(`Failed to fetch extended quote for ${symbol}:`, e);
-        return null;
-    }
-}
-
-export async function fetchExtendedQuotesSequential(symbols, onQuoteLoaded = null) {
-    const results = {};
-    for (let i = 0; i < symbols.length; i++) {
-        const symbol = symbols[i];
-        const hadCache = Boolean(getCachedExtendedQuote(symbol));
-        const quote = await fetchExtendedQuote(symbol);
-        if (quote) {
-            results[symbol] = quote;
-            if (typeof onQuoteLoaded === 'function') {
-                onQuoteLoaded(symbol, quote);
-            }
-        }
-        if (!hadCache && i < symbols.length - 1) {
-            await sleep(INTER_REQUEST_DELAY_MS);
-        }
-    }
     return results;
 }
