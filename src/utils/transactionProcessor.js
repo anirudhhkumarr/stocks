@@ -671,7 +671,7 @@ function snapCleanSplitRatio(ratio) {
  * Normalize pre-split transaction quantities to post-split basis so they align
  * with current open lot quantities and Yahoo Finance split-adjusted close prices.
  */
-function applySplitAdjustments(transactions, openLots) {
+function applySplitAdjustments(transactions, openLots, splitsBySymbol = {}, displaySymbolByNorm = {}) {
     const cloned = transactions.map(t => ({ ...t }));
     const openQtyBySymbol = {};
     (openLots || []).forEach(lot => {
@@ -686,6 +686,27 @@ function applySplitAdjustments(transactions, openLots) {
     });
 
     Object.entries(txIndicesBySymbol).forEach(([symbol, indices]) => {
+        const displaySym = displaySymbolByNorm[symbol] || symbol;
+        const yahooSplits = splitsBySymbol?.[displaySym] || splitsBySymbol?.[symbol];
+
+        if (Array.isArray(yahooSplits) && yahooSplits.length > 0) {
+            indices.forEach(idx => {
+                const tx = cloned[idx];
+                if (tx.type !== 'BUY' && tx.type !== 'SELL') return;
+                let factor = 1;
+                for (const s of yahooSplits) {
+                    if (s?.date && s.date > tx.date && Number.isFinite(s.ratio) && s.ratio > 0) {
+                        factor *= s.ratio;
+                    }
+                }
+                if (Math.abs(factor - 1) > 1e-4) {
+                    tx.qty *= factor;
+                    tx.price /= factor;
+                }
+            });
+            return;
+        }
+
         const hasSplit = indices.some(i => cloned[i].type === 'SPLIT');
         if (!hasSplit) return;
 
@@ -724,7 +745,7 @@ function applySplitAdjustments(transactions, openLots) {
 
 export function findPriceOnOrBefore(priceHistory, dateStr, forwardFallbackDays = 10) {
     if (!priceHistory || !dateStr) return null;
-    if (typeof priceHistory[dateStr] === 'number' && !Number.isNaN(priceHistory[dateStr])) {
+    if (typeof priceHistory[dateStr] === 'number' && !Number.isNaN(priceHistory[dateStr]) && priceHistory[dateStr] > 0) {
         return priceHistory[dateStr];
     }
 
@@ -733,7 +754,7 @@ export function findPriceOnOrBefore(priceHistory, dateStr, forwardFallbackDays =
         const d = dates[i];
         if (d <= dateStr) {
             const p = priceHistory[d];
-            if (typeof p === 'number' && !Number.isNaN(p)) return p;
+            if (typeof p === 'number' && !Number.isNaN(p) && p > 0) return p;
         }
     }
 
@@ -741,7 +762,7 @@ export function findPriceOnOrBefore(priceHistory, dateStr, forwardFallbackDays =
         const d = dates[i];
         if (d > dateStr && daysBetween(dateStr, d) <= forwardFallbackDays) {
             const p = priceHistory[d];
-            if (typeof p === 'number' && !Number.isNaN(p)) return p;
+            if (typeof p === 'number' && !Number.isNaN(p) && p > 0) return p;
         }
     }
 
@@ -764,7 +785,7 @@ function getIntervalForTx(tx, brokerIntervals, globalCoverage) {
  *
  * Outside known transaction-history intervals, falls back to open lot buy dates.
  */
-export function reconstructPortfolioHistory(openLots, txData, prices = {}) {
+export function reconstructPortfolioHistory(openLots, txData, prices = {}, splitsBySymbol = {}) {
     const safeLots = openLots || [];
     if (!txData || !txData.transactions || txData.transactions.length === 0) {
         return {
@@ -795,7 +816,7 @@ export function reconstructPortfolioHistory(openLots, txData, prices = {}) {
         }
     });
 
-    const adjustedTx = applySplitAdjustments(txData.transactions, safeLots);
+    const adjustedTx = applySplitAdjustments(txData.transactions, safeLots, splitsBySymbol, displaySymbolByNorm);
 
     // Pair DRIP / Reinvest BUYs with matching DIVIDEND rows before slicing
     const dividends = adjustedTx.filter(t => t.type === 'DIVIDEND');
@@ -963,7 +984,9 @@ export function reconstructPortfolioHistory(openLots, txData, prices = {}) {
                 if (buy.date > sell.date) continue;
 
                 const matchQty = Math.min(remainingSell, buy.remainingQty);
-                const buyCost = matchQty * buy.unitCost;
+                const rawBuyCost = matchQty * buy.unitCost;
+                const fallbackBuyPrice = buy.unitCost > 0 ? null : findPriceOnOrBefore(symPriceHistory, buy.date);
+                const buyCost = buy.unitCost > 0 ? rawBuyCost : (fallbackBuyPrice !== null ? matchQty * fallbackBuyPrice : 0);
                 const sellProceeds = matchQty * sell.unitProceeds;
 
                 buy.remainingQty -= matchQty;
@@ -975,9 +998,12 @@ export function reconstructPortfolioHistory(openLots, txData, prices = {}) {
                     closeDate: sell.date,
                     qty: matchQty,
                     costBasis: buyCost,
+                    proceeds: sellProceeds,
+                    hasPriceAnchor: buy.unitCost > 0 || fallbackBuyPrice !== null,
+                    isEstimatedCost: buy.unitCost <= 0 && fallbackBuyPrice !== null,
                     source: 'tx'
                 });
-                pushBuyCashFlow(buy, buyCost);
+                pushBuyCashFlow(buy, rawBuyCost);
                 cashFlows.push({ date: sell.date, amount: sellProceeds, kind: 'sell', symbol: displaySym });
                 diagnostics.roundTrips++;
             }
@@ -997,6 +1023,8 @@ export function reconstructPortfolioHistory(openLots, txData, prices = {}) {
                         closeDate: sell.date,
                         qty: remainingSell,
                         costBasis: estimatedCost,
+                        proceeds: sellProceeds,
+                        hasPriceAnchor: startPrice !== null,
                         source: 'tx-unmatched-sell'
                     });
                 }

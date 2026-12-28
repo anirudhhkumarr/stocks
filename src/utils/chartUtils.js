@@ -109,6 +109,46 @@ export function selectPortfolioTicks(historyData, range, tickMode, now = new Dat
     return historyData;
 }
 
+export function buildTradeBubbleLots(activeLots = [], tranches = []) {
+    const openTrades = activeLots.map(lot => ({
+        ...lot,
+        closeDate: null,
+        isClosed: false
+    }));
+
+    const closedTrades = [];
+    for (const tranche of tranches || []) {
+        if (!tranche?.closeDate) continue;
+        if (typeof tranche.proceeds !== 'number' || tranche.proceeds <= 0) continue;
+        if (typeof tranche.costBasis !== 'number' || tranche.costBasis <= 0) continue;
+        if (typeof tranche.qty !== 'number' || tranche.qty <= 0) continue;
+
+        const isExact = tranche.source === 'tx' && tranche.hasPriceAnchor !== false;
+        const isAnchoredSell =
+            tranche.source === 'tx-unmatched-sell' &&
+            tranche.hasPriceAnchor === true &&
+            tranche.openDate < tranche.closeDate;
+
+        if (!isExact && !isAnchoredSell) continue;
+
+        closedTrades.push({
+            symbol: tranche.symbol,
+            openDate: tranche.openDate,
+            closeDate: tranche.closeDate,
+            qty: tranche.qty,
+            costBasis: tranche.costBasis,
+            marketValue: tranche.proceeds,
+            proceeds: tranche.proceeds,
+            gainLoss: tranche.proceeds - tranche.costBasis,
+            isClosed: true,
+            isEstimated: !isExact || Boolean(tranche.isEstimatedCost),
+            source: tranche.source
+        });
+    }
+
+    return [...openTrades, ...closedTrades];
+}
+
 export function prepareTradeBubbleData(lots, selectedSymbols, tickMode) {
     let base = lots;
     if (selectedSymbols) {
@@ -151,6 +191,7 @@ export function prepareTradeBubbleData(lots, selectedSymbols, tickMode) {
                     ? `${SHORT_MONTHS[month - 1]} ${year}`
                     : String(year);
 
+                const closedCount = items.filter(d => d.isClosed).length;
                 result.push({
                     symbol,
                     year,
@@ -163,6 +204,8 @@ export function prepareTradeBubbleData(lots, selectedSymbols, tickMode) {
                     qty: totalQty,
                     isGrouped: true,
                     tradeCount: items.length,
+                    closedCount,
+                    openCount: items.length - closedCount,
                     id: `${symbol}-${periodKey}`
                 });
             });
@@ -174,6 +217,7 @@ export function prepareTradeBubbleData(lots, selectedSymbols, tickMode) {
     return base.map((l, i) => ({
         ...l,
         id: `lot-${i}`,
-        openDate: new Date(l.openDate)
+        openDate: new Date(l.openDate),
+        closeDate: l.closeDate ? new Date(l.closeDate) : null
     }));
 }

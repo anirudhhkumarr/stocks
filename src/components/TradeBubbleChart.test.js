@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { prepareTradeBubbleData } from '../utils/chartUtils';
+import { prepareTradeBubbleData, buildTradeBubbleLots } from '../utils/chartUtils';
 
 describe('TradeBubbleChart - Data Grouping Logic', () => {
     const mockLots = [
@@ -107,5 +107,39 @@ describe('TradeBubbleChart - Data Grouping Logic', () => {
         expect(data[0].id).toBe('SPY-2024');
         expect(data[0].year).toBe(2024);
         expect(data[0].periodLabel).toBe('2024');
+    });
+
+    it('combines open lots with closed sells only (ignoring unmatched buys and unanchored sells) and tracks closed counts', () => {
+        const activeLots = [
+            { symbol: 'AAPL', openDate: '2024-01-10', qty: 10, costBasis: 1800, marketValue: 2200, gainLoss: 400 }
+        ];
+        const tranches = [
+            { symbol: 'AAPL', openDate: '2024-01-10', closeDate: null, qty: 10, costBasis: 1800, source: 'lot+tx' },
+            { symbol: 'TSLA', openDate: '2024-02-01', closeDate: '2024-06-01', qty: 5, costBasis: 1000, proceeds: 1300, source: 'tx' },
+            { symbol: 'NVDA', openDate: '2024-02-01', closeDate: '2024-06-01', qty: 2, costBasis: 0, proceeds: 240, hasPriceAnchor: false, source: 'tx' },
+            { symbol: 'AMD', openDate: '2024-02-01', closeDate: '2024-06-01', qty: 2, costBasis: 300, proceeds: 360, hasPriceAnchor: true, isEstimatedCost: true, source: 'tx' },
+            { symbol: 'MSFT', openDate: '2024-01-02', closeDate: '2024-05-01', qty: 2, costBasis: 800, proceeds: 900, hasPriceAnchor: true, source: 'tx-unmatched-sell' },
+            { symbol: 'GOOG', openDate: '2024-01-02', closeDate: '2024-05-01', qty: 1, costBasis: 150, proceeds: 150, hasPriceAnchor: false, source: 'tx-unmatched-sell' },
+            { symbol: 'META', openDate: '2024-03-01', closeDate: '2024-12-20', qty: 3, costBasis: 1200, proceeds: 1500, hasPriceAnchor: true, source: 'tx-unmatched-buy' }
+        ];
+
+        const combined = buildTradeBubbleLots(activeLots, tranches);
+        expect(combined.map(t => [t.symbol, t.isClosed, t.isEstimated ?? false, t.marketValue, t.gainLoss])).toEqual([
+            ['AAPL', false, false, 2200, 400],
+            ['TSLA', true, false, 1300, 300],
+            ['AMD', true, true, 360, 60],
+            ['MSFT', true, true, 900, 100]
+        ]);
+
+        const grouped = prepareTradeBubbleData(combined, null, 'yearly');
+        expect(grouped.find(g => g.symbol === 'TSLA')).toMatchObject({ tradeCount: 1, closedCount: 1, openCount: 0 });
+        expect(grouped.find(g => g.symbol === 'AAPL')).toMatchObject({ tradeCount: 1, closedCount: 0, openCount: 1 });
+
+        const ungrouped = prepareTradeBubbleData(combined, null, 'default');
+        const tsla = ungrouped.find(d => d.symbol === 'TSLA');
+        expect(tsla.openDate).toBeInstanceOf(Date);
+        expect(tsla.closeDate).toBeInstanceOf(Date);
+        expect(tsla.costBasis).toBe(1000);
+        expect(tsla.proceeds).toBe(1300);
     });
 });

@@ -13,7 +13,8 @@ import {
     reconstructPortfolioHistory,
     getRequiredSymbolsAndStartDates
 } from '../utils/transactionProcessor';
-import { fetchStockDataSequential, getCachedStockMap } from '../utils/api';
+import { fetchStockDataSequential, getCachedStockMap, getCachedSplitsMap } from '../utils/api';
+import { buildTradeBubbleLots } from '../utils/chartUtils';
 import { calculateXIRR, calculateXIRRFromCashFlows, getTaxRates, calculateLotTax, calculateTotalTax } from '../utils/calculations';
 
 const StocksDashboard = () => {
@@ -31,6 +32,7 @@ const StocksDashboard = () => {
     });
     const [portfolio, setPortfolio] = useState({ lots: [], summary: { totalCost: 0, stocks: {} } });
     const [prices, setPrices] = useState({});
+    const [splitsBySymbol, setSplitsBySymbol] = useState({});
     const [w2Income, setW2Income] = useState(() => parseFloat(localStorage.getItem('w2Income')) || 175000);
     const [targetAmount, setTargetAmount] = useState(() => parseFloat(localStorage.getItem('targetLiquidation')) || 0);
     const [historyData, setHistoryData] = useState([]);
@@ -144,8 +146,12 @@ const StocksDashboard = () => {
 
         let cancelled = false;
         const cachedMap = getCachedStockMap(symbols, priceRequirements.startDates);
+        const cachedSplits = getCachedSplitsMap(symbols, priceRequirements.startDates);
         if (Object.keys(cachedMap).length > 0) {
             setPrices(prev => ({ ...prev, ...cachedMap }));
+        }
+        if (Object.keys(cachedSplits).length > 0) {
+            setSplitsBySymbol(prev => ({ ...prev, ...cachedSplits }));
         }
 
         const fetchAll = async () => {
@@ -154,11 +160,15 @@ const StocksDashboard = () => {
                 symbols,
                 seed,
                 priceRequirements.startDates,
-                (symbol, data) => {
+                (symbol, data, splits) => {
                     if (!cancelled) {
                         setPrices(prev => ({ ...prev, [symbol]: data }));
+                        if (Array.isArray(splits)) {
+                            setSplitsBySymbol(prev => ({ ...prev, [symbol]: splits }));
+                        }
                     }
-                }
+                },
+                { requireSplits: true }
             );
             if (!cancelled && Object.keys(newPrices).length > 0) {
                 setPrices(prev => ({ ...prev, ...newPrices }));
@@ -248,8 +258,13 @@ const StocksDashboard = () => {
 
     // Reconstruct historical tranches and XIRR cash flows when transaction history is provided
     const reconstructedHistory = useMemo(
-        () => reconstructPortfolioHistory(activeLots, txData, prices),
-        [activeLots, txData, prices]
+        () => reconstructPortfolioHistory(activeLots, txData, prices, splitsBySymbol),
+        [activeLots, txData, prices, splitsBySymbol]
+    );
+
+    const tradeBubbleLots = useMemo(
+        () => buildTradeBubbleLots(activeLots, reconstructedHistory.tranches),
+        [activeLots, reconstructedHistory.tranches]
     );
 
     const txSummary = useMemo(() => ({
@@ -409,11 +424,11 @@ const StocksDashboard = () => {
                 />
             </div>
 
-            {planLots && planLots.length > 0 && (
+            {tradeBubbleLots.length > 0 && (
                 <div className="charts-grid-full" style={{ marginTop: '2rem' }}>
                     <TradeBubbleChart
-                        lots={planLots}
-                        allLots={activeLots}
+                        lots={tradeBubbleLots}
+                        allLots={tradeBubbleLots}
                         prices={prices}
                         range={range}
                         isLogScale={isLogScale}

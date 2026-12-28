@@ -223,4 +223,42 @@ describe('api.js', () => {
         expect(data).toBeNull();
         expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
+
+    it('should parse and cache Yahoo split events and refetch when requireSplits is set', async () => {
+        const splitTs = Math.floor(Date.parse('2024-06-10T00:00:00Z') / 1000);
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url) => {
+            if (decodeURIComponent(String(url)).includes('includePrePost=true')) {
+                return { ok: true, json: async () => ({ chart: { result: [] } }) };
+            }
+            return {
+                ok: true,
+                json: async () => ({
+                    chart: {
+                        result: [{
+                            timestamp: [MOCK_TIMESTAMP],
+                            indicators: { quote: [{ close: [MOCK_PRICE] }] },
+                            events: {
+                                splits: {
+                                    [splitTs]: { date: splitTs, numerator: 10, denominator: 1, splitRatio: '10:1' }
+                                }
+                            }
+                        }]
+                    }
+                })
+            };
+        }));
+
+        localStorageStore['stock_cache_NVDA'] = JSON.stringify({
+            data: { '2024-01-01': 50 },
+            timestamp: Date.now()
+        });
+
+        await fetchStockDataSequential(['NVDA'], {}, {}, null, { requireSplits: true });
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+        const url = decodeURIComponent(globalThis.fetch.mock.calls[0][0]);
+        expect(url).toContain('events=history,split');
+
+        const stored = JSON.parse(localStorageStore['stock_cache_NVDA']);
+        expect(stored.splits).toEqual([{ date: '2024-06-10', ratio: 10 }]);
+    });
 });

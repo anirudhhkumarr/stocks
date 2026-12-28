@@ -6,17 +6,23 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
     const svgRef = useRef(null);
     const containerRef = useRef(null);
     const [selectedSymbols, setSelectedSymbols] = useState(null);
+    const [showClosed, setShowClosed] = useState(false);
+
+    const visibleLots = useMemo(
+        () => (showClosed ? (lots || []) : (lots || []).filter(l => !l.isClosed)),
+        [lots, showClosed]
+    );
 
     const baseChartData = useMemo(
-        () => prepareTradeBubbleData(lots, selectedSymbols, tickMode),
-        [lots, selectedSymbols, tickMode]
+        () => prepareTradeBubbleData(visibleLots, selectedSymbols, tickMode),
+        [visibleLots, selectedSymbols, tickMode]
     );
 
     const symbols = useMemo(() => {
-        const sourceLots = allLots || lots;
+        const sourceLots = (allLots || lots || []).filter(l => showClosed || !l.isClosed);
         const s = new Set(sourceLots.map(l => l.symbol));
         return Array.from(s).sort();
-    }, [lots, allLots]);
+    }, [lots, allLots, showClosed]);
 
     const toggleSymbol = (symbol) => {
         setSelectedSymbols(prev => {
@@ -61,14 +67,18 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
                 cutoffDate.setDate(cutoffDate.getDate() - days);
             }
             // 1. Calculate X-axis domain strictly based on range filter
-            const allLotsData = lots.map(l => ({ ...l, openDate: new Date(l.openDate) }));
+            const allDates = [];
+            visibleLots.forEach(l => {
+                if (l.openDate) allDates.push(new Date(l.openDate));
+                if (l.closeDate) allDates.push(new Date(l.closeDate));
+            });
             let xDomain;
             const now = new Date();
 
             if (cutoffDate) {
                 xDomain = [cutoffDate, now];
             } else {
-                xDomain = d3.extent(allLotsData, d => d.openDate);
+                xDomain = d3.extent(allDates);
                 if (!xDomain[0]) xDomain = [new Date(), new Date()];
             }
 
@@ -80,20 +90,32 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
             // Re-sync extent for subsequent logic (base price lookup etc)
             const xExtent = x.domain();
 
+            const isSalePair = d => Boolean(d.isClosed && !d.isGrouped && d.closeDate);
+            const isVisibleItem = d => {
+                if (!cutoffDate) return true;
+                if (isSalePair(d)) return d.openDate >= cutoffDate || d.closeDate >= cutoffDate;
+                return d.openDate >= cutoffDate;
+            };
+
             // 2. Data for Y-axis scale (honors symbol selection)
-            const scaleData = cutoffDate
-                ? baseChartData.filter(d => d.openDate >= cutoffDate)
-                : baseChartData;
+            const scaleData = baseChartData.filter(isVisibleItem);
 
             const basePrices = {};
             if (prices) {
                 Object.entries(prices).forEach(([symbol, history]) => {
                     const sortedDates = Object.keys(history).sort();
                     const startDateStr = xExtent[0].toISOString().split('T')[0];
-                    let baseDate = sortedDates.find(d => d >= startDateStr) || sortedDates[0];
-                    basePrices[symbol] = history[baseDate];
+                    let baseDate = sortedDates.find(d => d >= startDateStr && history[d] > 0) || sortedDates.find(d => history[d] > 0);
+                    if (baseDate) basePrices[symbol] = history[baseDate];
                 });
             }
+
+            const getPerfAtPrice = (symbol, unitPrice) => {
+                const base = basePrices[symbol];
+                return (base > 0 && unitPrice > 0) ? (unitPrice / base - 1) * 100 : 0;
+            };
+            const getBubblePerf = d => getPerfAtPrice(d.symbol, d.qty > 0 ? d.costBasis / d.qty : 0);
+            const getExitPerf = d => getPerfAtPrice(d.symbol, d.qty > 0 ? (d.proceeds ?? d.marketValue) / d.qty : 0);
 
             // Calculate Y Extent based on normalized price history and bubbles of SELECTED symbols in the VISIBLE window
             let yDomain = [-10, 10]; // Default
@@ -116,8 +138,13 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
 
             scaleData.forEach(d => {
                 const base = basePrices[d.symbol];
-                if (base && d.qty > 0) {
-                    historyPoints.push(((d.costBasis / d.qty) / base - 1) * 100);
+                if (base > 0 && d.qty > 0 && d.costBasis > 0) {
+                    if (!cutoffDate || d.openDate >= cutoffDate) {
+                        historyPoints.push(getBubblePerf(d));
+                    }
+                    if (isSalePair(d) && (!cutoffDate || d.closeDate >= cutoffDate) && (d.proceeds ?? d.marketValue) > 0) {
+                        historyPoints.push(getExitPerf(d));
+                    }
                 } else if (d.costBasis > 0) {
                     historyPoints.push((d.marketValue / d.costBasis - 1) * 100);
                 }
@@ -138,8 +165,12 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
 
             if (!isLogScale) y.nice();
 
-            const r = d3.scaleSqrt().domain([1, 500000]).range([2, 80]);
+            const r = d3.scaleSqrt().domain([1, 500000]).range([2, 80]).clamp(true);
             const color = d3.scaleOrdinal(d3.schemeTableau10).domain(symbols);
+
+            const clipId = 'trade-bubble-plot-clip';
+            svg.append('defs').append('clipPath').attr('id', clipId)
+                .append('rect').attr('width', Math.max(0, innerWidth)).attr('height', Math.max(0, innerHeight));
 
             svg.append('g').attr('class', 'grid')
                 .attr('transform', `translate(0,${innerHeight})`)
@@ -208,65 +239,159 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
                 });
             }
 
-            const bubbles = svg.selectAll('.bubble-group')
-                .data(baseChartData, d => d.id)
+            const plotLayer = svg.append('g').attr('clip-path', `url(#${clipId})`);
+            const isAllClosed = d => (d.isGrouped ? d.closedCount === d.tradeCount : Boolean(d.isClosed));
+
+            const showTooltip = (d, anchorX, anchorY) => {
+                tooltip.style('display', null);
+                const ratio = d.costBasis > 0 ? (d.marketValue / d.costBasis) : 1;
+                const avgCost = d.qty > 0 ? (d.costBasis / d.qty) : 0;
+                const avgExit = d.qty > 0 ? (d.marketValue / d.qty) : 0;
+                const dateFmt = { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' };
+                const dateFormatted = d.openDate.toLocaleDateString(undefined, dateFmt);
+
+                let headerText;
+                let dateLine;
+                let valueLine;
+                let returnLabel;
+                if (d.isGrouped) {
+                    const closedNote = d.closedCount > 0 ? ` (${d.closedCount} closed)` : '';
+                    headerText = `${d.symbol} (${d.periodLabel ?? d.year}) • ${d.tradeCount} trade${d.tradeCount > 1 ? 's' : ''}${closedNote}`;
+                    dateLine = `Weighted Avg Date: ${dateFormatted}`;
+                    valueLine = `${d.closedCount > 0 ? 'Value / Proceeds' : 'Market Value'}: $${d.marketValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+                    returnLabel = 'Total Ret';
+                } else if (d.isClosed) {
+                    const closeFormatted = d.closeDate.toLocaleDateString(undefined, dateFmt);
+                    headerText = `${d.symbol} (Closed${d.isEstimated ? ', est.' : ''})`;
+                    dateLine = `Buy: ${dateFormatted} → Sell: ${closeFormatted}`;
+                    valueLine = `Sold: $${d.marketValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} ($${avgExit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/sh)`;
+                    returnLabel = 'Realized Ret';
+                } else {
+                    headerText = `${d.symbol} (${d.openDate.toLocaleDateString(undefined, { timeZone: 'UTC' })})`;
+                    dateLine = `Trade Date: ${dateFormatted}`;
+                    valueLine = `Market Value: $${d.marketValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+                    returnLabel = 'Total Ret';
+                }
+
+                const costLine = d.isClosed && !d.isGrouped
+                    ? `Cost: $${d.costBasis.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} ($${avgCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/sh)`
+                    : `Cost Basis: $${d.costBasis.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+
+                const lines = [
+                    headerText,
+                    dateLine,
+                    `Shares: ${d.qty.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`,
+                    ...(d.isClosed && !d.isGrouped ? [] : [`Avg Cost/Sh: $${avgCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`]),
+                    costLine,
+                    valueLine,
+                    `${returnLabel}: ${((ratio - 1) * 100).toFixed(1)}% ($${(d.marketValue - d.costBasis).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })})`
+                ];
+                tooltipText.selectAll('tspan').remove();
+                lines.forEach((line, i) => {
+                    tooltipText.append('tspan').attr('x', 12).attr('dy', i === 0 ? 0 : '1.4em')
+                        .style('font-weight', i === 0 ? 'bold' : 'normal').style('fill', i === 0 ? color(d.symbol) : '#e5e7eb').text(line);
+                });
+                const bbox = tooltipText.node().getBBox();
+                tooltipBg.attr('width', bbox.width + 24).attr('height', bbox.height + 20);
+                let finalTx = anchorX + 15;
+                if (finalTx + bbox.width + 40 > innerWidth) finalTx = anchorX - bbox.width - 35;
+                finalTx = Math.max(0, finalTx);
+                const finalTy = Math.max(0, Math.min(anchorY - bbox.height / 2, innerHeight - bbox.height - 10));
+                tooltip.attr('transform', `translate(${finalTx},${finalTy})`);
+            };
+
+            const salePairsData = baseChartData.filter(d => isSalePair(d) && isVisibleItem(d));
+            const singleBubblesData = baseChartData.filter(d => !isSalePair(d) && isVisibleItem(d));
+
+            const getSaleColor = d => ((d.proceeds ?? d.marketValue) - d.costBasis >= 0 ? '#22c55e' : '#ef4444');
+            const getSaleRadius = d => r(Math.max(1, Math.abs((d.proceeds ?? d.marketValue) - d.costBasis)));
+
+            const saleGroups = plotLayer.selectAll('.sale-pair-group')
+                .data(salePairsData, d => d.id)
+                .enter()
+                .append('g')
+                .attr('class', 'sale-pair-group')
+                .style('cursor', 'pointer')
+                .on('mouseover', function (event, d) {
+                    const g = d3.select(this);
+                    g.select('.sale-connector').attr('stroke-opacity', 0.7).attr('stroke-width', 1.5);
+                    g.select('.sale-entry-dot').attr('fill-opacity', 0.6).attr('stroke-width', 2);
+                    g.select('.sale-exit-dot').attr('fill-opacity', 0.75).attr('stroke-width', 2);
+                    const anchorIsExit = event.target.classList.contains('sale-exit-dot') || d.openDate < xExtent[0];
+                    const ax = x(anchorIsExit ? d.closeDate : d.openDate);
+                    const ay = y(isLogScale ? (anchorIsExit ? getExitPerf(d) : getBubblePerf(d)) + 100 : (anchorIsExit ? getExitPerf(d) : getBubblePerf(d)));
+                    showTooltip(d, Math.max(0, Math.min(innerWidth, ax)), ay);
+                })
+                .on('mouseout', function () {
+                    const g = d3.select(this);
+                    g.select('.sale-connector').attr('stroke-opacity', 0.18).attr('stroke-width', 1);
+                    g.select('.sale-entry-dot').attr('fill-opacity', 0.2).attr('stroke-width', 1.5);
+                    g.select('.sale-exit-dot').attr('fill-opacity', 0.35).attr('stroke-width', 1.5);
+                    tooltip.style('display', 'none');
+                });
+
+            saleGroups.append('line')
+                .attr('class', 'sale-connector')
+                .attr('x1', d => x(d.openDate))
+                .attr('y1', d => y(isLogScale ? getBubblePerf(d) + 100 : getBubblePerf(d)))
+                .attr('x2', d => x(d.closeDate))
+                .attr('y2', d => y(isLogScale ? getExitPerf(d) + 100 : getExitPerf(d)))
+                .attr('stroke', getSaleColor)
+                .attr('stroke-width', 1)
+                .attr('stroke-opacity', 0.18)
+                .attr('stroke-dasharray', '3 3');
+
+            saleGroups.append('circle')
+                .attr('class', 'sale-entry-dot')
+                .attr('cx', d => x(d.openDate))
+                .attr('cy', d => y(isLogScale ? getBubblePerf(d) + 100 : getBubblePerf(d)))
+                .attr('r', getSaleRadius)
+                .attr('fill', d => color(d.symbol))
+                .attr('fill-opacity', 0.2)
+                .attr('stroke', getSaleColor)
+                .attr('stroke-width', 1.5)
+                .attr('stroke-dasharray', '4 2');
+
+            saleGroups.append('circle')
+                .attr('class', 'sale-exit-dot')
+                .attr('cx', d => x(d.closeDate))
+                .attr('cy', d => y(isLogScale ? getExitPerf(d) + 100 : getExitPerf(d)))
+                .attr('r', getSaleRadius)
+                .attr('fill', d => color(d.symbol))
+                .attr('fill-opacity', 0.35)
+                .attr('stroke', getSaleColor)
+                .attr('stroke-width', 1.5)
+                .attr('stroke-dasharray', '4 2');
+
+            const bubbles = plotLayer.selectAll('.bubble-group')
+                .data(singleBubblesData, d => d.id)
                 .enter()
                 .append('g')
                 .attr('class', 'bubble-group')
-                .style('display', d => cutoffDate && d.openDate < cutoffDate ? 'none' : null)
                 .attr('transform', d => {
-                    const base = basePrices[d.symbol];
                     const tx = x(d.openDate);
-                    const perf = (base && d.qty > 0) ? ((d.costBasis / d.qty) / base - 1) * 100 : 0;
-                    const ty = y(isLogScale ? perf + 100 : perf);
+                    const ty = y(isLogScale ? getBubblePerf(d) + 100 : getBubblePerf(d));
                     return `translate(${tx},${ty})`;
                 })
                 .on('mouseover', function (event, d) {
-                    d3.select(this).select('circle').attr('fill-opacity', 0.9).attr('stroke-width', 2);
-                    tooltip.style('display', null);
-                    const ratio = d.costBasis > 0 ? (d.marketValue / d.costBasis) : 1;
-                    const headerText = d.isGrouped
-                        ? `${d.symbol} (${d.periodLabel ?? d.year}) • ${d.tradeCount} trade${d.tradeCount > 1 ? 's' : ''}`
-                        : `${d.symbol} (${d.openDate.toLocaleDateString(undefined, { timeZone: 'UTC' })})`;
-
-                    const avgCost = d.qty > 0 ? (d.costBasis / d.qty) : 0;
-                    const dateFormatted = d.openDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
-                    const lines = [
-                        headerText,
-                        d.isGrouped ? `Weighted Avg Date: ${dateFormatted}` : `Trade Date: ${dateFormatted}`,
-                        `Shares: ${d.qty.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`,
-                        `Avg Cost/Sh: $${avgCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-                        `Cost Basis: $${d.costBasis.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`,
-                        `Market Value: $${d.marketValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`,
-                        `Total Ret: ${((ratio - 1) * 100).toFixed(1)}% ($${(d.marketValue - d.costBasis).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })})`
-                    ];
-                    tooltipText.selectAll('tspan').remove();
-                    lines.forEach((line, i) => {
-                        tooltipText.append('tspan').attr('x', 12).attr('dy', i === 0 ? 0 : '1.4em')
-                            .style('font-weight', i === 0 ? 'bold' : 'normal').style('fill', i === 0 ? color(d.symbol) : '#e5e7eb').text(line);
-                    });
-                    const bbox = tooltipText.node().getBBox();
-                    tooltipBg.attr('width', bbox.width + 24).attr('height', bbox.height + 20);
-                    const base = basePrices[d.symbol];
-                    const tx = x(d.openDate) + 15;
-                    const perf = (base && d.qty > 0) ? ((d.costBasis / d.qty) / base - 1) * 100 : 0;
-                    const ty = y(isLogScale ? perf + 100 : perf) - bbox.height / 2;
-                    let finalTx = tx;
-                    if (tx + bbox.width + 40 > innerWidth) finalTx = x(d.openDate) - bbox.width - 35;
-                    const finalTy = Math.max(0, Math.min(ty, innerHeight - bbox.height - 10));
-                    tooltip.attr('transform', `translate(${finalTx},${finalTy})`);
+                    const closedVisual = isAllClosed(d);
+                    d3.select(this).select('circle').attr('fill-opacity', closedVisual ? 0.6 : 0.9).attr('stroke-width', 2);
+                    const perf = getBubblePerf(d);
+                    showTooltip(d, x(d.openDate), y(isLogScale ? perf + 100 : perf));
                 })
-                .on('mouseout', function () {
-                    d3.select(this).select('circle').attr('fill-opacity', 0.6).attr('stroke-width', 1.5);
+                .on('mouseout', function (event, d) {
+                    const closedVisual = isAllClosed(d);
+                    d3.select(this).select('circle').attr('fill-opacity', closedVisual ? 0.28 : 0.6).attr('stroke-width', 1.5);
                     tooltip.style('display', 'none');
                 });
 
             bubbles.append('circle')
                 .attr('r', d => r(Math.max(1, Math.abs(d.marketValue - d.costBasis))))
                 .attr('fill', d => color(d.symbol))
-                .attr('fill-opacity', 0.6)
+                .attr('fill-opacity', d => (isAllClosed(d) ? 0.28 : 0.6))
                 .attr('stroke', d => color(d.symbol))
                 .attr('stroke-width', 1.5)
+                .attr('stroke-dasharray', d => (isAllClosed(d) ? '4 2' : null))
                 .style('cursor', 'pointer');
 
             const tooltip = svg.append('g').attr('class', 'bubble-tooltip').style('display', 'none').style('pointer-events', 'none');
@@ -277,7 +402,7 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
         renderChart();
         window.addEventListener('resize', renderChart);
         return () => window.removeEventListener('resize', renderChart);
-    }, [baseChartData, symbols, prices, selectedSymbols, range, isLogScale, lots]);
+    }, [baseChartData, symbols, prices, selectedSymbols, range, isLogScale, visibleLots]);
 
     if (!lots || lots.length === 0) {
         return null;
@@ -295,6 +420,13 @@ const TradeBubbleChart = ({ lots, allLots, prices, range, isLogScale, tickMode }
         <div className="card chart-card trade-bubble-card" style={{ gridColumn: '1 / -1' }}>
             <div className="card-header">
                 <h3>{chartTitle}</h3>
+                <button
+                    type="button"
+                    className={`filter-btn ${showClosed ? 'active' : ''}`}
+                    onClick={() => setShowClosed(prev => !prev)}
+                >
+                    Closed
+                </button>
             </div>
             <div className="symbol-filters" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '15px', padding: '0 10px' }}>
                 {symbols.map(s => {

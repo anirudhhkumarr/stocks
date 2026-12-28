@@ -16,11 +16,11 @@ function sleep(ms) {
  * - If between 1 hour and 1 week old: returns cached data with isFresh: false (older history preserved).
  * - If older than 1 week: invalidates cache.
  */
-function getCached(symbol, startDate = null) {
+function getCached(symbol, startDate = null, { requireSplits = false } = {}) {
     try {
         const raw = localStorage.getItem(`stock_cache_${symbol}`);
         if (!raw) return null;
-        const { data, timestamp } = JSON.parse(raw);
+        const { data, splits, timestamp } = JSON.parse(raw);
         const age = Date.now() - timestamp;
 
         // Invalidate if older than 1 week (7 days)
@@ -40,20 +40,35 @@ function getCached(symbol, startDate = null) {
             }
         }
 
-        if (age < TODAY_CACHE_TTL_MS) {
-            console.log(`Cache hit: ${symbol} (${Math.round(age / 60000)}m old)`);
-            return { data, isFresh: true };
+        const hasSplits = Array.isArray(splits);
+        if (requireSplits && !hasSplits) {
+            return { data, splits: null, isFresh: false, needsFullFetch: true };
         }
 
-        return { data, isFresh: false };
+        if (age < TODAY_CACHE_TTL_MS) {
+            console.log(`Cache hit: ${symbol} (${Math.round(age / 60000)}m old)`);
+            return { data, splits: hasSplits ? splits : [], isFresh: true, needsFullFetch: false };
+        }
+
+        return { data, splits: hasSplits ? splits : [], isFresh: false, needsFullFetch: requireSplits && !hasSplits };
     } catch { /* ignore corrupt cache */ }
     return null;
 }
 
-function setCache(symbol, data) {
+function setCache(symbol, data, splits = []) {
     try {
-        localStorage.setItem(`stock_cache_${symbol}`, JSON.stringify({ data, timestamp: Date.now() }));
+        localStorage.setItem(`stock_cache_${symbol}`, JSON.stringify({ data, splits, timestamp: Date.now() }));
     } catch { /* ignore quota errors */ }
+}
+
+function mergeSplits(existing = [], incoming = []) {
+    const byDate = new Map();
+    [...existing, ...incoming].forEach(s => {
+        if (s?.date && Number.isFinite(s.ratio) && s.ratio > 0) {
+            byDate.set(s.date, { date: s.date, ratio: s.ratio });
+        }
+    });
+    return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 async function fetchLiveYahoo(symbol, startDate = null) {
@@ -66,7 +81,7 @@ async function fetchLiveYahoo(symbol, startDate = null) {
         }
     }
     const period2 = Math.floor(Date.now() / 1000) + 86400;
-    const yahooPath = `/v8/finance/chart/${symbol}?period1=${period1}&period2=${period2}&interval=1d&events=history&includeAdjustedClose=true`;
+    const yahooPath = `/v8/finance/chart/${symbol}?period1=${period1}&period2=${period2}&interval=1d&events=history,split&includeAdjustedClose=true`;
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
@@ -112,7 +127,21 @@ async function fetchLiveYahoo(symbol, startDate = null) {
 
             if (Object.keys(priceMap).length === 0) throw new Error('Empty price data');
             await overlayExtendedHourPrice(symbol, priceMap);
-            return priceMap;
+
+            const splits = [];
+            if (result.events?.splits) {
+                Object.values(result.events.splits).forEach(s => {
+                    if (!s?.date || !s.numerator || !s.denominator) return;
+                    const ratio = s.numerator / s.denominator;
+                    if (Number.isFinite(ratio) && ratio > 0 && Math.abs(ratio - 1) > 1e-4) {
+                        const date = new Date((s.date + 43200) * 1000).toISOString().split('T')[0];
+                        splits.push({ date, ratio });
+                    }
+                });
+                splits.sort((a, b) => a.date.localeCompare(b.date));
+            }
+
+            return { data: priceMap, splits };
         } catch (e) {
             if (attempt === MAX_RETRIES) {
                 console.warn(`Failed to fetch ${symbol} after ${MAX_RETRIES + 1} attempts:`, e);
@@ -153,15 +182,15 @@ async function overlayExtendedHourPrice(symbol, priceMap) {
     } catch { /* keep daily closes if extended-hours feed is unavailable */ }
 }
 
-export async function fetchStockData(symbol, startDate = null) {
-    const cached = getCached(symbol, startDate);
+async function fetchStockEntry(symbol, startDate = null, { requireSplits = false } = {}) {
+    const cached = getCached(symbol, startDate, { requireSplits });
     if (cached && cached.isFresh) {
-        return cached.data;
+        return { data: cached.data, splits: cached.splits || [] };
     }
 
-    // If we have older cached history (< 1 week old), only fetch recent 7 days to refresh today
+    // If we have older cached history (< 1 week old) with split metadata, only fetch recent 7 days
     let fetchStartDate = startDate;
-    if (cached && !cached.isFresh && cached.data) {
+    if (cached && !cached.isFresh && !cached.needsFullFetch && cached.data) {
         const recentDate = new Date();
         recentDate.setDate(recentDate.getDate() - 7);
         fetchStartDate = recentDate.toISOString().split('T')[0];
@@ -169,16 +198,33 @@ export async function fetchStockData(symbol, startDate = null) {
 
     const live = await fetchLiveYahoo(symbol, fetchStartDate);
     if (live) {
-        const merged = (cached && cached.data) ? { ...cached.data, ...live } : live;
-        setCache(symbol, merged);
-        return merged;
+        const prevSplits = cached?.splits || [];
+        const hasNewSplit = !cached?.needsFullFetch && live.splits.some(
+            s => !prevSplits.some(p => p.date === s.date)
+        );
+        if (hasNewSplit && fetchStartDate !== startDate) {
+            const full = await fetchLiveYahoo(symbol, startDate);
+            if (full) {
+                setCache(symbol, full.data, full.splits);
+                return full;
+            }
+        }
+        const mergedData = (cached && !cached.needsFullFetch && cached.data) ? { ...cached.data, ...live.data } : live.data;
+        const mergedSplits = mergeSplits(prevSplits, live.splits);
+        setCache(symbol, mergedData, mergedSplits);
+        return { data: mergedData, splits: mergedSplits };
     }
 
     if (cached && cached.data) {
-        return cached.data;
+        return { data: cached.data, splits: cached.splits || [] };
     }
 
     return null;
+}
+
+export async function fetchStockData(symbol, startDate = null, options = {}) {
+    const entry = await fetchStockEntry(symbol, startDate, options);
+    return entry ? entry.data : null;
 }
 
 /**
@@ -195,17 +241,30 @@ export function getCachedStockMap(symbols, startDates = {}) {
     return map;
 }
 
+export function getCachedSplitsMap(symbols, startDates = {}) {
+    const map = {};
+    for (const symbol of symbols) {
+        const cached = getCached(symbol, startDates[symbol] || null, { requireSplits: true });
+        if (cached && Array.isArray(cached.splits)) {
+            map[symbol] = cached.splits;
+        }
+    }
+    return map;
+}
+
 /**
  * Fetch multiple symbols sequentially, skipping delays for cache hits.
  */
-export async function fetchStockDataSequential(symbols, existingData = {}, startDates = {}, onSymbolLoaded = null) {
+export async function fetchStockDataSequential(symbols, existingData = {}, startDates = {}, onSymbolLoaded = null, options = {}) {
+    const { requireSplits = false } = options;
     const results = {};
     const toFetch = [];
 
     for (const symbol of symbols) {
         const startDate = startDates[symbol] || null;
+        const cached = getCached(symbol, startDate, { requireSplits });
 
-        if (existingData[symbol]) {
+        if (existingData[symbol] && (!requireSplits || (cached && Array.isArray(cached.splits)))) {
             if (startDate) {
                 const existingDates = Object.keys(existingData[symbol]).sort();
                 const earliestDate = existingDates[0];
@@ -218,9 +277,11 @@ export async function fetchStockDataSequential(symbols, existingData = {}, start
             }
         }
 
-        const cached = getCached(symbol, startDate);
         if (cached && cached.isFresh && cached.data) {
             results[symbol] = cached.data;
+            if (typeof onSymbolLoaded === 'function' && cached.splits) {
+                onSymbolLoaded(symbol, cached.data, cached.splits);
+            }
             continue;
         }
 
@@ -229,11 +290,11 @@ export async function fetchStockDataSequential(symbols, existingData = {}, start
 
     for (let i = 0; i < toFetch.length; i++) {
         const { symbol, startDate } = toFetch[i];
-        const data = await fetchStockData(symbol, startDate);
-        if (data) {
-            results[symbol] = data;
+        const entry = await fetchStockEntry(symbol, startDate, { requireSplits });
+        if (entry) {
+            results[symbol] = entry.data;
             if (typeof onSymbolLoaded === 'function') {
-                onSymbolLoaded(symbol, data);
+                onSymbolLoaded(symbol, entry.data, entry.splits);
             }
         }
 

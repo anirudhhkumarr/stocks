@@ -173,7 +173,7 @@ describe('transactionProcessor.js', () => {
 
             // Check TSLA appears inside [2024-02-01, 2024-06-01)
             const tsla = res.tranches.find(t => t.symbol === 'TSLA');
-            expect(tsla).toMatchObject({ openDate: '2024-02-01', closeDate: '2024-06-01', qty: 10, costBasis: 2000 });
+            expect(tsla).toMatchObject({ openDate: '2024-02-01', closeDate: '2024-06-01', qty: 10, costBasis: 2000, proceeds: 2500 });
 
             // Check AAPL open holdings at today equal 50 + 60 = 110 (no double counting!)
             const aaplOpenQty = res.tranches
@@ -223,6 +223,8 @@ describe('transactionProcessor.js', () => {
                 closeDate: '2025-05-01',
                 qty: 20,
                 costBasis: 8200,
+                proceeds: 8000,
+                hasPriceAnchor: true,
                 source: 'tx-unmatched-sell'
             });
 
@@ -297,6 +299,60 @@ describe('transactionProcessor.js', () => {
 
             expect(xirr1).toBeCloseTo(0.03, 3);
             expect(xirr2).toBeCloseTo(0.03, 3);
+        });
+
+        it('anchors zero-cost BUY (e.g. RSU lapse without price/amount) to historical price instead of $0', () => {
+            const schwabCsv = [
+                '"Transactions for account Schwab"',
+                '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+                '"03/15/2024","Lapse","GOOG","ALPHABET RSU","10","","",""',
+                '"09/15/2024","Sell","GOOG","ALPHABET","10","160.00","0","$1,600.00"'
+            ].join('\n');
+
+            const prices = {
+                GOOG: { '2024-03-15': 142, '2024-09-15': 160 }
+            };
+            const res = reconstructPortfolioHistory(
+                [],
+                processTransactionFiles([{ filename: 'schwab.csv', content: schwabCsv }]),
+                prices
+            );
+            const goog = res.tranches.find(t => t.symbol === 'GOOG');
+            expect(goog).toMatchObject({
+                openDate: '2024-03-15',
+                closeDate: '2024-09-15',
+                qty: 10,
+                costBasis: 1420,
+                proceeds: 1600,
+                hasPriceAnchor: true,
+                isEstimatedCost: true,
+                source: 'tx'
+            });
+        });
+
+        it('applies authoritative Yahoo split history even when CSV has no SPLIT row', () => {
+            const schwabCsv = [
+                '"Transactions for account Schwab"',
+                '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+                '"01/10/2024","Buy","NVDA","NVIDIA","10","500.00","0","($5,000.00)"',
+                '"05/01/2024","Sell","NVDA","NVIDIA","10","900.00","0","$9,000.00"'
+            ].join('\n');
+
+            const res = reconstructPortfolioHistory(
+                [],
+                processTransactionFiles([{ filename: 'schwab.csv', content: schwabCsv }]),
+                {},
+                { NVDA: [{ date: '2024-06-10', ratio: 10 }] }
+            );
+            const nvda = res.tranches.find(t => t.symbol === 'NVDA');
+            expect(nvda).toMatchObject({
+                openDate: '2024-01-10',
+                closeDate: '2024-05-01',
+                qty: 100,
+                costBasis: 5000,
+                proceeds: 9000,
+                source: 'tx'
+            });
         });
     });
 });
