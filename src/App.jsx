@@ -64,13 +64,7 @@ function App() {
       </header>
 
       <main className="container">
-        {activeTab === 'stocks' && (
-          <StocksDashboard
-            mfCsvFile={mfCsvFile}
-            onMFCsvUpload={handleMFCsvUpload}
-            onMFCsvRemove={handleMFCsvRemove}
-          />
-        )}
+        {activeTab === 'stocks' && <StocksDashboard />}
         {activeTab === 'mfs' && (
           <MFDashboard
             mfCsvFile={mfCsvFile}
