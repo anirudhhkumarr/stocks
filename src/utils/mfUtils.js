@@ -57,8 +57,9 @@ export function parseINRAmount(raw) {
 }
 
 /**
- * Parse a Mutual Funds CSV (or TSV) such as mf.csv with Fund, Yahoo Symbol, Amount columns.
- * Also supports optional Units, Avg Cost, Cost Basis, and Open Date columns if provided.
+ * Parse a Mutual Funds CSV (or TSV) such as mf.csv with Fund, Yahoo Symbol, Amount/Units columns.
+ * The numeric Amount/Units column represents unit counts (multiplied by Yahoo NAV for INR value).
+ * Also supports optional Avg Cost, Cost Basis, and Open Date columns if provided.
  */
 export function parseMFCSV(content) {
     if (!content || typeof content !== 'string') return [];
@@ -111,14 +112,14 @@ export function parseMFCSV(content) {
         if (!symbol) continue;
         if (rawName.toLowerCase().startsWith('total') && !symbol.includes('.')) continue;
 
-        const amount = amountIdx !== -1 ? parseINRAmount(cols[amountIdx]) : NaN;
-        const units = unitsIdx !== -1 ? parseINRAmount(cols[unitsIdx]) : NaN;
+        const rawUnits = unitsIdx !== -1 ? parseINRAmount(cols[unitsIdx]) : NaN;
+        const rawAmount = amountIdx !== -1 ? parseINRAmount(cols[amountIdx]) : NaN;
+        const units = Number.isFinite(rawUnits) && rawUnits > 0 ? rawUnits : rawAmount;
         const avgCost = avgCostIdx !== -1 ? parseINRAmount(cols[avgCostIdx]) : NaN;
         const rawCostBasis = costBasisIdx !== -1 ? parseINRAmount(cols[costBasisIdx]) : NaN;
 
         const hasUnits = Number.isFinite(units) && units > 0;
-        const hasAmount = Number.isFinite(amount) && amount > 0;
-        if (!hasUnits && !hasAmount) continue;
+        if (!hasUnits) continue;
 
         let openDate = null;
         if (dateIdx !== -1 && cols[dateIdx]) {
@@ -130,7 +131,7 @@ export function parseMFCSV(content) {
 
         const costBasis = Number.isFinite(rawCostBasis) && rawCostBasis > 0
             ? rawCostBasis
-            : (hasUnits && Number.isFinite(avgCost) && avgCost > 0 ? avgCost * units : null);
+            : (Number.isFinite(avgCost) && avgCost > 0 ? avgCost * units : null);
 
         const resolvedName = rawName
             || FUND_METADATA.find(f => f.symbol === symbol)?.name
@@ -139,8 +140,8 @@ export function parseMFCSV(content) {
         parsed.push({
             symbol,
             name: resolvedName,
-            amount: hasAmount ? amount : null,
-            units: hasUnits ? units : null,
+            amount: null,
+            units,
             avgCost: Number.isFinite(avgCost) && avgCost > 0 ? avgCost : null,
             costBasis,
             openDate,

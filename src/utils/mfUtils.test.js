@@ -15,7 +15,7 @@ describe('mfUtils', () => {
     });
 
     describe('parseMFCSV', () => {
-        it('parses standard mf.csv with quoted INR amounts', () => {
+        it('parses standard mf.csv Amount values as units (even with ₹ formatting)', () => {
             const csv = [
                 'Fund,Yahoo Symbol,Amount',
                 'SBI Large Cap Fund,0P0000XVJQ.BO,"₹49,637.52"',
@@ -33,15 +33,15 @@ describe('mfUtils', () => {
             expect(rows[0]).toEqual({
                 symbol: '0P0000XVJQ.BO',
                 name: 'SBI Large Cap Fund',
-                amount: 49637.52,
-                units: null,
+                amount: null,
+                units: 49637.52,
                 avgCost: null,
                 costBasis: null,
                 openDate: null,
                 source: 'csv'
             });
-            const total = rows.reduce((sum, r) => sum + r.amount, 0);
-            expect(total).toBeCloseTo(116825.10, 2);
+            const totalUnits = rows.reduce((sum, r) => sum + r.units, 0);
+            expect(totalUnits).toBeCloseTo(116825.10, 2);
         });
 
         it('parses tab-separated content with UTF-8 BOM and skips invalid rows', () => {
@@ -55,7 +55,7 @@ describe('mfUtils', () => {
             const rows = parseMFCSV(tsv);
             expect(rows).toHaveLength(1);
             expect(rows[0].symbol).toBe('0P0000XVJQ.BO');
-            expect(rows[0].amount).toBeCloseTo(49637.52, 2);
+            expect(rows[0].units).toBeCloseTo(49637.52, 2);
         });
 
         it('supports optional Units, Avg Cost, and Open Date columns', () => {
