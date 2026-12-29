@@ -2098,3 +2098,19 @@ body {
     background: rgba(239, 68, 68, 0.25);
     color: #fca5a5;
 }
+
+.file-chip.mf-chip {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.mf-badge {
+    font-size: 0.65rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.25);
+    color: #6ee7b7;
+}

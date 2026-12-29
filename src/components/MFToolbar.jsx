@@ -1,82 +1,71 @@
-import { useState } from 'react';
-import { Plus } from 'lucide-react';
-import { FUND_METADATA } from '../utils/mfUtils';
+import { useRef } from 'react';
+import { Upload, X } from 'lucide-react';
+import { parseMFCSV } from '../utils/mfUtils';
 
-const MFToolbar = ({ onAddMF }) => {
-    const [symbol, setSymbol] = useState('');
-    const [units, setUnits] = useState('');
-    const [cost, setCost] = useState('');
-    const [date, setDate] = useState('');
+const MFToolbar = ({ mfCsvFile = null, onMFCsvUpload, onMFCsvRemove }) => {
+    const fileInputRef = useRef(null);
 
-    const handleAdd = () => {
-        const parsedUnits = parseFloat(units);
-        const parsedCost = parseFloat(cost);
-        if (!symbol || isNaN(parsedUnits) || parsedUnits <= 0 || isNaN(parsedCost) || !date) {
-            alert('Please enter valid symbol, units, cost, and purchase date.');
-            return;
-        }
-        onAddMF({
-            symbol,
-            units: parsedUnits,
-            costBasis: parsedCost * parsedUnits, // Total cost
-            avgCost: parsedCost,
-            openDate: date
-        });
-        setSymbol('');
-        setUnits('');
-        setCost('');
-        setDate('');
+    const handleFileChange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file || !onMFCsvUpload) return;
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const content = ev.target?.result;
+            if (typeof content !== 'string') return;
+            const parsed = parseMFCSV(content);
+            if (parsed.length === 0) {
+                alert('No valid mutual fund rows found in CSV. Expected columns: Fund, Yahoo Symbol, Amount.');
+                return;
+            }
+            onMFCsvUpload({ filename: file.name, content });
+        };
+        reader.onerror = (err) => {
+            console.error('Error reading mutual funds file:', file.name, err);
+        };
+        reader.readAsText(file);
+        e.target.value = '';
     };
 
     return (
         <div className="actions-toolbar">
             <div className="actions-group">
-                <input
-                    type="text"
-                    placeholder="Fund Symbol (e.g. 0P0000XVJQ.BO)"
-                    list="mf-suggestions"
-                    value={symbol}
-                    onChange={(e) => setSymbol(e.target.value)}
-                    className="toolbar-input"
-                    style={{ width: '250px' }}
-                />
-                <datalist id="mf-suggestions">
-                    {FUND_METADATA.map(f => (
-                        <option key={f.symbol} value={f.symbol}>{f.name}</option>
-                    ))}
-                </datalist>
-
-                <input
-                    type="number"
-                    placeholder="Units"
-                    value={units}
-                    onChange={(e) => setUnits(e.target.value)}
-                    className="toolbar-input"
-                    style={{ width: '100px' }}
-                />
-
-                <input
-                    type="number"
-                    placeholder="Avg Cost (₹)"
-                    value={cost}
-                    onChange={(e) => setCost(e.target.value)}
-                    className="toolbar-input"
-                    style={{ width: '120px' }}
-                />
-
-                <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="toolbar-input"
-                    style={{ width: '140px' }}
-                />
-
-                <button className="toolbar-btn primary" onClick={handleAdd}>
-                    <Plus size={18} />
-                    <span>Add Fund</span>
-                </button>
+                <div className="file-upload-wrapper">
+                    <input
+                        type="file"
+                        id="mfCsvInput"
+                        accept=".csv,.tsv"
+                        className="file-input"
+                        ref={fileInputRef}
+                        onChange={handleFileChange}
+                        style={{ display: 'none' }}
+                    />
+                    <label
+                        htmlFor="mfCsvInput"
+                        className="toolbar-btn primary"
+                        title="Upload mf.csv with Fund, Yahoo Symbol, and Amount columns"
+                    >
+                        <Upload size={18} className="icon" />
+                        <span className="text">Upload MF CSV</span>
+                    </label>
+                </div>
             </div>
+
+            {mfCsvFile?.filename && (
+                <div className="file-chips">
+                    <div className="file-chip mf-chip" title="Mutual Funds CSV">
+                        <span className="mf-badge">MF</span>
+                        <span className="name">{mfCsvFile.filename}</span>
+                        <button
+                            className="remove-btn"
+                            onClick={() => onMFCsvRemove && onMFCsvRemove()}
+                            title="Remove mutual funds file"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

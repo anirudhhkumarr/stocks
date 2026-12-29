@@ -251,7 +251,7 @@ function findHeaderRow(lines) {
 }
 
 /**
- * Auto-detect whether a CSV file is a lots CSV, a transaction history CSV, or unknown.
+ * Auto-detect whether a CSV file is a lots CSV, a transaction history CSV, a mutual funds CSV, or unknown.
  */
 export function detectCSVKind(content) {
     if (!content || typeof content !== 'string') return 'unknown';
@@ -269,6 +269,31 @@ export function detectCSVKind(content) {
 
     if (findHeaderRow(lines)) {
         return 'transactions';
+    }
+
+    for (let i = 0; i < scanLimit; i++) {
+        const rawLine = lines[i].replace(/^\uFEFF/, '').trim();
+        if (!rawLine) continue;
+        const cols = (!rawLine.includes(',') && rawLine.includes('\t')
+            ? rawLine.split('\t')
+            : parseCSVLine(rawLine)
+        ).map(normalizeHeader);
+        const hasYahooSymbol = cols.includes('yahoo symbol');
+        const hasFundAndSymbol =
+            (cols.includes('fund') || cols.includes('fund name') || cols.includes('scheme') || cols.includes('scheme name')) &&
+            (cols.includes('symbol') || cols.includes('ticker'));
+        const hasValueOrUnits =
+            cols.includes('amount') ||
+            cols.includes('current value') ||
+            cols.includes('market value') ||
+            cols.includes('value') ||
+            cols.includes('units') ||
+            cols.includes('quantity') ||
+            cols.includes('qty');
+
+        if ((hasYahooSymbol || hasFundAndSymbol) && hasValueOrUnits) {
+            return 'mf';
+        }
     }
 
     return 'unknown';

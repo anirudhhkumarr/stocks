@@ -17,10 +17,12 @@ const MFSummary = ({ stats, usdRate }) => {
                             {stats.gainPctINR >= 0 ? '▲' : '▼'} {Math.abs(stats.gainPctINR).toFixed(1)}%
                         </span>
                     </div>
-                    <div className="sub-metric">
-                        <span className="val">{fmtINR(stats.totalInvestedINR)}</span>
-                        <span>Invested</span>
-                    </div>
+                    {stats.hasCostBasis && (
+                        <div className="sub-metric">
+                            <span className="val">{fmtINR(stats.totalInvestedINR)}</span>
+                            <span>Invested</span>
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -37,10 +39,12 @@ const MFSummary = ({ stats, usdRate }) => {
                             {stats.gainPctUSD >= 0 ? '▲' : '▼'} {Math.abs(stats.gainPctUSD).toFixed(1)}%
                         </span>
                     </div>
-                    <div className="sub-metric">
-                        <span className="val">${Math.round(stats.totalInvestedUSD).toLocaleString()}</span>
-                        <span>Invested</span>
-                    </div>
+                    {stats.hasCostBasis && (
+                        <div className="sub-metric">
+                            <span className="val">${Math.round(stats.totalInvestedUSD).toLocaleString()}</span>
+                            <span>Invested</span>
+                        </div>
+                    )}
                 </div>
             </div>
 

@@ -17,7 +17,7 @@ import { fetchStockDataSequential, getCachedStockMap, getCachedSplitsMap } from 
 import { buildTradeBubbleLots } from '../utils/chartUtils';
 import { calculateXIRR, calculateXIRRFromCashFlows, getTaxRates, calculateLotTax, calculateTotalTax } from '../utils/calculations';
 
-const StocksDashboard = () => {
+const StocksDashboard = ({ mfCsvFile = null, onMFCsvUpload, onMFCsvRemove }) => {
     const [files, setFiles] = useState(() => {
         try {
             const saved = localStorage.getItem('portfolio_files');
@@ -52,50 +52,57 @@ const StocksDashboard = () => {
     const ingestFiles = useCallback((newFilesList, defaultBucket) => {
         const lotUpdates = {};
         const txUpdates = {};
+        let mfUpdate = null;
         let processedCount = 0;
+
+        const flushUpdates = () => {
+            if (Object.keys(lotUpdates).length > 0) {
+                setFiles(prev => ({ ...prev, ...lotUpdates }));
+            }
+            if (Object.keys(txUpdates).length > 0) {
+                setTransactionFiles(prev => ({ ...prev, ...txUpdates }));
+            }
+            if (mfUpdate && onMFCsvUpload) {
+                onMFCsvUpload(mfUpdate);
+            }
+        };
 
         newFilesList.forEach(file => {
             const reader = new FileReader();
             reader.onload = (e) => {
                 const content = e.target.result;
                 const detected = detectCSVKind(content);
-                const bucket = detected === 'transactions'
-                    ? 'transactions'
-                    : detected === 'lots'
-                        ? 'lots'
-                        : defaultBucket;
-
-                if (bucket === 'transactions') {
-                    txUpdates[file.name] = content;
+                if (detected === 'mf') {
+                    mfUpdate = { filename: file.name, content };
                 } else {
-                    lotUpdates[file.name] = content;
+                    const bucket = detected === 'transactions'
+                        ? 'transactions'
+                        : detected === 'lots'
+                            ? 'lots'
+                            : defaultBucket;
+
+                    if (bucket === 'transactions') {
+                        txUpdates[file.name] = content;
+                    } else {
+                        lotUpdates[file.name] = content;
+                    }
                 }
 
                 processedCount++;
                 if (processedCount === newFilesList.length) {
-                    if (Object.keys(lotUpdates).length > 0) {
-                        setFiles(prev => ({ ...prev, ...lotUpdates }));
-                    }
-                    if (Object.keys(txUpdates).length > 0) {
-                        setTransactionFiles(prev => ({ ...prev, ...txUpdates }));
-                    }
+                    flushUpdates();
                 }
             };
             reader.onerror = (err) => {
                 console.error('Error reading file:', file.name, err);
                 processedCount++;
                 if (processedCount === newFilesList.length) {
-                    if (Object.keys(lotUpdates).length > 0) {
-                        setFiles(prev => ({ ...prev, ...lotUpdates }));
-                    }
-                    if (Object.keys(txUpdates).length > 0) {
-                        setTransactionFiles(prev => ({ ...prev, ...txUpdates }));
-                    }
+                    flushUpdates();
                 }
             };
             reader.readAsText(file);
         });
-    }, []);
+    }, [onMFCsvUpload]);
 
     const handleFileUpload = (newFilesList) => ingestFiles(newFilesList, 'lots');
     const handleTransactionUpload = (newFilesList) => ingestFiles(newFilesList, 'transactions');
@@ -388,6 +395,8 @@ const StocksDashboard = () => {
                 onTransactionUpload={handleTransactionUpload}
                 onTransactionRemove={handleTransactionRemove}
                 txSummary={txSummary}
+                mfCsvFile={mfCsvFile}
+                onMFCsvRemove={onMFCsvRemove}
             />
 
             <SummaryRibbon stats={stats} netGainStats={netGainStats} />

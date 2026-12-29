@@ -37,13 +37,15 @@ describe('transactionProcessor.js', () => {
             expect(parseTransactionDate('invalid')).toBe('');
         });
 
-        it('auto-detects lot CSVs vs transaction CSVs', () => {
+        it('auto-detects lot CSVs vs transaction CSVs vs mf CSVs', () => {
             const lotCsv = '"Open Date","Quantity","Price","Cost Basis"\n"01/02/2024","10","$100","$1,000"';
             const schwabCsv = '"Transactions for account ...1234"\n"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"';
             const usbCsv = '"Trade Date","Transaction Type","Symbol","Description","Quantity","Price","Commission/Fees","Amount"';
+            const mfCsv = 'Fund,Yahoo Symbol,Amount\nSBI Large Cap Fund,0P0000XVJQ.BO,"₹49,637.52"';
             expect(detectCSVKind(lotCsv)).toBe('lots');
             expect(detectCSVKind(schwabCsv)).toBe('transactions');
             expect(detectCSVKind(usbCsv)).toBe('transactions');
+            expect(detectCSVKind(mfCsv)).toBe('mf');
             expect(detectCSVKind('foo,bar,baz\n1,2,3')).toBe('unknown');
         });
     });

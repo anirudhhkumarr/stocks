@@ -19,7 +19,9 @@ const Toolbar = ({
   transactionFiles = {},
   onTransactionUpload,
   onTransactionRemove,
-  txSummary
+  txSummary,
+  mfCsvFile = null,
+  onMFCsvRemove
 }) => {
   const fileInputRef = useRef(null);
   const txFileInputRef = useRef(null);
@@ -98,7 +100,7 @@ const Toolbar = ({
           <label
             htmlFor="csvInput"
             className="toolbar-btn"
-            title="Upload per-symbol open lots CSVs (e.g. AAPL.csv)"
+            title="Upload per-symbol open lots CSVs (e.g. AAPL.csv) or mf.csv"
           >
             <Upload size={18} className="icon" />
             <span className="text">Upload Lots CSVs</span>
@@ -162,6 +164,19 @@ const Toolbar = ({
             </div>
           );
         })}
+        {mfCsvFile?.filename && (
+          <div className="file-chip mf-chip" title="Mutual Funds CSV loaded into the Mutual Funds tab">
+            <span className="mf-badge">MF</span>
+            <span className="name">{mfCsvFile.filename}</span>
+            <button
+              className="remove-btn"
+              onClick={() => onMFCsvRemove && onMFCsvRemove()}
+              title="Remove mutual funds file"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
